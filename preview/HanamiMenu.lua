@@ -472,7 +472,8 @@ local DEFAULTS = {
 	hit_marker_enabled = true,
 	menu_scale = 1,
 	notify_scale = 1,
-	hit_marker_scale = 1,
+	hit_marker_width = 284,
+	hit_marker_height = 40,
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
@@ -942,7 +943,7 @@ local cursor = new("Frame", {
 	Parent = screenGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.fromOffset(-300, -300),
-	Size = UDim2.fromOffset(64, 64),
+	Size = UDim2.fromOffset(52, 52),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
@@ -984,14 +985,14 @@ local function shard(w, len, rot, ox, oy)
 	})
 	new("UICorner", { Parent = sh, CornerRadius = UDim.new(1, 0) })
 	clawGradient(sh)
-	new("UIStroke", { Parent = sh, Color = Color3.fromRGB(74, 0, 0), Thickness = 1.25, Transparency = 0.1 })
+	new("UIStroke", { Parent = sh, Color = Color3.fromRGB(74, 0, 0), Thickness = 1, Transparency = 0.1 })
 	return sh
 end
 local hub = new("Frame", {
 	Parent = cursorSpin,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 1),
-	Size = UDim2.fromOffset(7, 7),
+	Size = UDim2.fromOffset(5, 5),
 	BackgroundColor3 = Color3.fromRGB(255, 92, 92),
 	BorderSizePixel = 0,
 	ZIndex = 62,
@@ -1488,9 +1489,9 @@ AwAAAAAAAAAAAAAAAAAAAAAAAAAA
 		return editable
 	end
 	local vectorParts = {}
-	vectorParts[#vectorParts + 1] = shard(12, 28, 0, 0, -9)
-	vectorParts[#vectorParts + 1] = shard(11, 24, -40, -14, 8)
-	vectorParts[#vectorParts + 1] = shard(11, 24, 40, 14, 8)
+	vectorParts[#vectorParts + 1] = shard(7, 30, 0, 0, -9)
+	vectorParts[#vectorParts + 1] = shard(6, 25, -40, -13, 8)
+	vectorParts[#vectorParts + 1] = shard(6, 25, 40, 13, 8)
 	local baked = bakeCursorImage()
 	pcall(function()
 		handledNotify(baked and "image-20 claw active" or "vector claw active (no EditableImage)")
@@ -1501,7 +1502,7 @@ AwAAAAAAAAAAAAAAAAAAAAAAAAAA
 			Parent = cursorSpin,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.new(0.5, 0, 0.5, 0),
-			Size = UDim2.fromOffset(56, 49),
+			Size = UDim2.fromOffset(46, 39),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			ZIndex = 61,
@@ -2005,7 +2006,7 @@ local function showUnloaded()
 end
 
 -- disable every feature flag (menu/system flags keep their state)
-local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_scale = true }
+local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true }
 local function disableAllFeatures()
 	local count = 0
 	for name, default in pairs(DEFAULTS) do
@@ -2024,7 +2025,7 @@ do
 	Parent = screenGui,
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(0.975, 0, 0, 46),
-	Size = UDim2.fromOffset(284, 40),
+	Size = UDim2.fromOffset(clamp(tonumber(Flags.hit_marker_width) or 284, 200, 420), clamp(tonumber(Flags.hit_marker_height) or 40, 30, 64)),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
@@ -2052,7 +2053,7 @@ do
 	local xCell = new("Frame", {
 		Parent = hitInner,
 		Position = UDim2.fromOffset(2, 0),
-		Size = UDim2.fromOffset(34, 38),
+		Size = UDim2.new(0, 34, 1, -2),
 		BackgroundTransparency = 1,
 		ZIndex = 29,
 	})
@@ -2091,7 +2092,7 @@ do
 		return new("TextLabel", {
 			Parent = textRow,
 			LayoutOrder = order,
-			Size = UDim2.new(0, width, 0, 20),
+			Size = UDim2.new(width, 0, 0, 20),
 			BackgroundTransparency = 1,
 			Text = text,
 			TextColor3 = color,
@@ -2102,11 +2103,11 @@ do
 			ZIndex = 29,
 		})
 	end
-	local nameLabel = hitCell("—", 92, TEXT, false, 1)
-	local pipe1 = hitCell("|", 6, TEXT_FAINT, false, 2)
-	local partLabel = hitCell("—", 78, TEXT_DIM, false, 3)
-	local pipe2 = hitCell("|", 6, TEXT_FAINT, false, 4)
-	local damageLabel = hitCell("—", 34, ACCENT, true, 5)
+	local nameLabel = hitCell("—", 0.40, TEXT, false, 1)
+	local pipe1 = hitCell("|", 0.045, TEXT_FAINT, false, 2)
+	local partLabel = hitCell("—", 0.36, TEXT_DIM, false, 3)
+	local pipe2 = hitCell("|", 0.045, TEXT_FAINT, false, 4)
+	local damageLabel = hitCell("—", 0.15, ACCENT, true, 5)
 	reg(damageLabel, "text")
 	local hitLabels = { nameLabel, pipe1, partLabel, pipe2, damageLabel }
 
@@ -2137,8 +2138,10 @@ do
 		end
 		return name, HIT_PARTS[math.random(1, #HIT_PARTS)], math.random(15, 95)
 	end
-	local function hitUserScale()
-		return clamp(tonumber(Flags.hit_marker_scale) or 1, 0.7, 1.6)
+	local function applyHitMarkerSize()
+		hitMarker.Size = UDim2.fromOffset(
+			clamp(tonumber(Flags.hit_marker_width) or 284, 200, 420),
+			clamp(tonumber(Flags.hit_marker_height) or 40, 30, 64))
 	end
 	local hitMarkerToken = 0
 	local function fireHitMarker(a, b, c)
@@ -2167,9 +2170,8 @@ do
 		for _, bar in ipairs(hitBars) do
 			bar.BackgroundTransparency = 0
 		end
-		local us = hitUserScale()
-		hitScale.Scale = 1.35 * us
-		tween(hitScale, { Scale = us }, 0.28, Enum.EasingStyle.Quad)
+		hitScale.Scale = 1.35
+		tween(hitScale, { Scale = 1 }, 0.28, Enum.EasingStyle.Quad)
 		for _, bar in ipairs(hitBars) do
 			tween(bar, { BackgroundTransparency = 1 }, 0.5, Enum.EasingStyle.Quad)
 		end
@@ -2192,11 +2194,7 @@ do
 		Hanami._hitMarkersFired = (Hanami._hitMarkersFired or 0) + 1
 	end
 	Hanami.HitMarker = fireHitMarker
-	syncs[#syncs + 1] = function()
-		if not hitMarker.Visible then
-			hitScale.Scale = clamp(tonumber(Flags.hit_marker_scale) or 1, 0.7, 1.6)
-		end
-	end
+	syncs[#syncs + 1] = applyHitMarkerSize
 end
 
 -- ============ row builders (gamesense chrome) ============
@@ -2819,7 +2817,8 @@ do
 
 	local hitmarkers = makeSection(colR, "Hit markers")
 	makeToggle(hitmarkers, "Hit markers", "hit_marker_enabled")
-	makeSlider(hitmarkers, "Hit marker size", "hit_marker_scale", 0.7, 1.6, 0.05, "x")
+	makeSlider(hitmarkers, "Hit marker width", "hit_marker_width", 200, 420, 10, "px")
+	makeSlider(hitmarkers, "Hit marker height", "hit_marker_height", 30, 64, 2, "px")
 	makeButton(hitmarkers, "Test hit marker", function()
 		Hanami.HitMarker(true)
 	end)
