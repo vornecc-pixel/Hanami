@@ -609,6 +609,10 @@ local DEFAULTS = {
 	notify_scale = 1,
 	hit_marker_width = 420,
 	hit_marker_height = 15,
+	kill_popup_enabled = true,
+	kill_popup_scale = 1.0,
+	kill_popup_x = 50,     -- % of screen width (0 = left edge, 100 = right edge)
+	kill_popup_y = 30,     -- % of screen height (0 = top edge, 100 = bottom edge)
 	low_fps_on_minimize = true,  -- window unfocused/minimized: HUD crawls to 4 Hz
 	hud_card_pos = "",   -- Target Info panel drag rest position (scale,offX,scale,offY)
 	hud_staff_pos = "",  -- Staff panel drag rest position
@@ -825,7 +829,7 @@ HanamiConfig = (function()
 			pcall(fireFlag, k, Flags[k])
 		end
 	end
-	local EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true }
+	local EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true, kill_popup_scale = true, kill_popup_x = true, kill_popup_y = true }
 	local function countEnabled(decoded) -- total enabled feature booleans in the config
 		local count = 0
 		if type(decoded) ~= "table" then
@@ -4702,7 +4706,7 @@ end
 
 -- disable every feature flag (menu/system flags keep their state); two-step
 -- armed like unload, with the exact flag count in the arming notification
-local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true }
+local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true, kill_popup_scale = true, kill_popup_x = true, kill_popup_y = true }
 local DISABLE_WINDOW = 4 -- seconds the armed state stays valid
 local disableAllFeatures = (function()
 	local armed = false
@@ -4734,6 +4738,169 @@ local disableAllFeatures = (function()
 		Hanami.Notify("Flags", "Disabled " .. count .. " flag(s).", 2.4)
 	end
 end)()
+
+-- ============ kill popup (skull decal + kill streak) ============
+-- Fires on deaths WE caused: a workspace Humanoid whose health reaches zero
+-- within 1.5 s of our own attack click (same evidence model as the hit
+-- markers; called from their watcher). ONLY players and range dummies count
+-- — never NPCs (Scientists / Sleepers / Animals), enforced by eligibility().
+-- Streak: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL ->
+-- PENTA KILL -> DEVIOUSS!! -> wraps back to 1 X KILL!. A kill that lands
+-- more than 2 s after the previous one starts the streak over. The popup
+-- re-shows on every kill and fades out 2 s after the last one (Heartbeat-
+-- driven — task.delay callbacks are unreliable on this executor).
+-- Position (kill_popup_x / kill_popup_y, percent of screen) and size
+-- (kill_popup_scale) are user-tweakable in the Kill popup settings section.
+do
+	local KILL_DECAL = "rbxassetid://16780435391"
+	local KILL_TEXTS = { "1 X KILL!", "2 X DOUBLE-KILL!", "TRIPLE KILL!", "MULTI-KILL", "PENTA KILL", "DEVIOUSS!!" }
+	local KILL_BOX_W, KILL_BOX_H = 360, 120
+	local GAP_BEFORE_RESET = 2.0
+	local FADE_AFTER = 2.0
+
+	local popup = new("Frame", {
+		Name = "KillPopup",
+		Parent = screenGui,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.3, 0),
+		Size = UDim2.fromOffset(KILL_BOX_W, KILL_BOX_H),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 31,
+	})
+	local scale = new("UIScale", { Parent = popup, Scale = 1 })
+	local skull = new("ImageLabel", {
+		Name = "Skull",
+		Parent = popup,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 4, 0.5, 0),
+		Size = UDim2.fromOffset(100, 100),
+		BackgroundTransparency = 1,
+		Image = KILL_DECAL,
+		ScaleType = Enum.ScaleType.Fit,
+		ZIndex = 32,
+	})
+	local label = new("TextLabel", {
+		Name = "StreakText",
+		Parent = popup,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 120, 0.5, 0),
+		Size = UDim2.new(1, -124, 0, 46),
+		BackgroundTransparency = 1,
+		Text = "1 X KILL!",
+		TextColor3 = Color3.fromRGB(255, 84, 56),
+		TextStrokeColor3 = Color3.fromRGB(24, 6, 3),
+		TextStrokeTransparency = 0.2,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 30,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		ZIndex = 32,
+	})
+
+	local streak = 0
+	local lastKillAt = 0
+	local hideAt = 0
+	local fadeStart = nil -- non-nil while the fade-out tween runs
+
+	local function applyKillPopupLayout()
+		local s = clamp(tonumber(Flags.kill_popup_scale) or 1, 0.5, 2.5)
+		local px = clamp(tonumber(Flags.kill_popup_x) or 50, 0, 100) / 100
+		local py = clamp(tonumber(Flags.kill_popup_y) or 30, 0, 100) / 100
+		popup.Position = UDim2.new(px, 0, py, 0)
+		popup.Size = UDim2.fromOffset(math.floor(KILL_BOX_W * s), math.floor(KILL_BOX_H * s))
+		local img = math.floor(100 * s)
+		skull.Size = UDim2.fromOffset(img, img)
+		skull.Position = UDim2.new(0, math.floor(4 * s), 0.5, 0)
+		label.Position = UDim2.new(0, math.floor(120 * s), 0.5, 0)
+		label.Size = UDim2.new(1, -math.floor(124 * s), 0, math.floor(46 * s))
+		label.TextSize = math.max(12, math.floor(30 * s))
+	end
+	syncs[#syncs + 1] = applyKillPopupLayout
+
+	-- players + range dummies only; named dummies, OVX RangeDummy attribute,
+	-- or anything parented under GunRange.Dummies. NPCs are never eligible.
+	local KILL_NAMES = { Dummy50 = true, Dummy100 = true, Dummy150 = true }
+	local function eligible(model)
+		if not model then return false end
+		local lpChar = LocalPlayer and LocalPlayer.Character
+		if lpChar and model == lpChar then return false end
+		local isPlayer = false
+		pcall(function() isPlayer = Players:GetPlayerFromCharacter(model) ~= nil end)
+		if isPlayer then return true end
+		local okN, name = pcall(function() return model.Name end)
+		if okN and name and KILL_NAMES[name] then return true end
+		local okA, rd = pcall(function() return model:GetAttribute("RangeDummy") end)
+		if okA and rd == true then return true end
+		local okD, inside = pcall(function()
+			local gr = workspace:FindFirstChild("GunRange")
+			local dum = gr and gr:FindFirstChild("Dummies")
+			return dum ~= nil and model:IsDescendantOf(dum)
+		end)
+		if okD and inside then return true end
+		return false
+	end
+
+	local function fire()
+		local now = os.clock()
+		if now - lastKillAt > GAP_BEFORE_RESET then streak = 0 end
+		lastKillAt = now
+		streak = streak + 1
+		if streak > #KILL_TEXTS then streak = 1 end -- Devious is the end; it resets
+		hideAt = now + FADE_AFTER
+		fadeStart = nil
+		applyKillPopupLayout()
+		label.Text = KILL_TEXTS[streak]
+		skull.ImageTransparency = 0
+		label.TextTransparency = 0
+		label.TextStrokeTransparency = 0.2
+		popup.Visible = true
+		scale.Scale = 1.5
+		tween(scale, { Scale = 1 }, 0.32, Enum.EasingStyle.Back)
+		Hanami._killPopupsFired = (Hanami._killPopupsFired or 0) + 1
+	end
+
+	-- Heartbeat-driven fade: show FADE_AFTER seconds after the last kill,
+	-- then hide once the tween has had time to finish.
+	if RunServiceE and RunServiceE.Heartbeat then
+		trackConnection(RunServiceE.Heartbeat:Connect(function()
+			if not popup.Visible then
+				fadeStart = nil
+				return
+			end
+			local now = os.clock()
+			if fadeStart then
+				if now - fadeStart >= 0.4 then
+					popup.Visible = false
+					fadeStart = nil
+				end
+				return
+			end
+			if now >= hideAt then
+				fadeStart = now
+				tween(skull, { ImageTransparency = 1 }, 0.35, Enum.EasingStyle.Quad)
+				tween(label, { TextTransparency = 1, TextStrokeTransparency = 1 }, 0.35, Enum.EasingStyle.Quad)
+				tween(scale, { Scale = 1.12 }, 0.35, Enum.EasingStyle.Quad)
+			end
+		end))
+	end
+
+	-- Hanami.KillPopup(true)            -> test fire (ignores eligibility; respects nothing)
+	-- Hanami.KillPopup(modelInstance)   -> real kill (eligibility enforced); false = not eligible
+	Hanami.KillPopup = function(arg)
+		if arg == true then
+			fire()
+			return true
+		end
+		if not Flags.kill_popup_enabled then return false end
+		if not eligible(arg) then return false end
+		fire()
+		return true
+	end
+
+	applyKillPopupLayout()
+end
 
 -- ============ hit markers (stacked, screen top-right: victim | part | damage) ============
 -- POOL of slots — the old single marker overwrote/cancelled itself on every
@@ -4812,7 +4979,7 @@ do
 			BorderSizePixel = 0,
 			ZIndex = 28,
 		})
-		-- left cell: 4-bar X flash (pure code, no assets)
+		-- left cell: HIT! decal (rbxassetid 4325990965)
 		local xCell = new("Frame", {
 			Parent = inner,
 			Position = UDim2.fromOffset(2, 0),
@@ -4820,21 +4987,18 @@ do
 			BackgroundTransparency = 1,
 			ZIndex = 29,
 		})
-		local bars = {}
-		for _, spec in ipairs({ { -1, -1, 45 }, { 1, -1, -45 }, { -1, 1, -45 }, { 1, 1, 45 } }) do
-			local sx, sy, rot = spec[1], spec[2], spec[3]
-			local bar = new("Frame", {
-				Parent = xCell,
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.new(0.5, sx * 5.3, 0.5, sy * 5.3),
-				Size = UDim2.fromOffset(11, 2),
-				Rotation = rot,
-				BackgroundColor3 = Color3.fromRGB(240, 240, 240),
-				BorderSizePixel = 0,
-				ZIndex = 29,
-			})
-			bars[#bars + 1] = { bar = bar, sx = sx, sy = sy }
-		end
+		new("ImageLabel", {
+			Name = "HitDecal",
+			Parent = xCell,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 0),
+			Size = UDim2.new(1, -2, 1, -2),
+			BackgroundTransparency = 1,
+			Image = "rbxassetid://4325990965",
+			ScaleType = Enum.ScaleType.Fit,
+			ZIndex = 29,
+		})
+		local bars = {} -- X-flash removed; kept as an empty table so slot logic is unchanged
 		-- text row: victim | part | damage (fixed cells, auto-centered by layout)
 		local textRow = new("Frame", {
 			Parent = inner,
@@ -4998,9 +5162,15 @@ do
 				last = cur
 				watchedHum[h].last = cur
 				if dmg <= 0.5 then return end
-				if os.clock() - lastAttackAt > 0.5 then return end
 				local model = h.Parent
 				if not model then return end
+				local sinceAttack = os.clock() - lastAttackAt
+				-- kill: health hit zero shortly after our own attack. The kill
+				-- popup enforces players/dummies-only eligibility (never NPCs).
+				if cur <= 0 and sinceAttack <= 1.5 and Hanami.KillPopup then
+					pcall(Hanami.KillPopup, model)
+				end
+				if sinceAttack > 0.5 then return end
 				local partName = nil
 				-- 1) silent-aim lock: the bone this client was directed at
 				local lockPart = Hanami._saTargetPart
@@ -5262,6 +5432,10 @@ UI.TIPS = {
 	notify_scale = "Scale multiplier for notification toasts.",
 	hit_marker_width = "Width of the hit marker bar in pixels.",
 	hit_marker_height = "Height of the hit marker bar in pixels.",
+	kill_popup_enabled = "Show the skull decal + kill streak text on each of your kills (players and range dummies only — never NPCs).",
+	kill_popup_scale = "Size multiplier for the kill popup (0.5x - 2.5x).",
+	kill_popup_x = "Horizontal position of the kill popup, as a percent of the screen width.",
+	kill_popup_y = "Vertical position of the kill popup, as a percent of the screen height.",
 	low_fps_on_minimize = "When unfocused/minimized the embedded HUD crawls to 4 updates per second.",
 	ui_width = "Menu window width in pixels.",
 	ui_height = "Menu window height in pixels.",
@@ -6211,6 +6385,16 @@ do
 	end)
 	makeLabel(hitmarkers, "Shows \"victim | body part | damage\" at screen center-bottom on hit. Companion scripts call Hanami.HitMarker({ name = \"SonicFax29\", part = \"UpperTorso\", damage = 34 }) — the toggle gates it.")
 
+	local killpopup = makeSection(colR, "Kill popup")
+	makeToggle(killpopup, "Kill popup", "kill_popup_enabled")
+	makeSlider(killpopup, "Popup size", "kill_popup_scale", 0.5, 2.5, 0.1, "x")
+	makeSlider(killpopup, "Popup X position", "kill_popup_x", 0, 100, 1, "%")
+	makeSlider(killpopup, "Popup Y position", "kill_popup_y", 0, 100, 1, "%")
+	makeButton(killpopup, "Test kill popup", function()
+		if Hanami.KillPopup then Hanami.KillPopup(true) end
+	end)
+	makeLabel(killpopup, "Shows the skull decal (16780435391) with your kill streak: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL -> PENTA KILL -> DEVIOUSS!!, then resets. Players and range dummies only — never NPCs. Re-pops on every kill; fades 2s after your last kill. Adjust where it appears and how large it is above.")
+
 end
 
 ;(function() -- Silent Aim mode switching: bow gating + live reset & announce
@@ -6672,9 +6856,9 @@ do
 			if pvAbs.X < 8 then return end -- panel collapsed / menu closed
 			local dv = tonumber(dt) or 0.016
 			pvAngle = pvAngle + dv * 0.35
-			local target = Vector3.new(0, 3.05, 0)
-			local radius = 4.6
-			local camY = target.Y + 1.15 + math.sin(os.clock() * 0.6) * 0.15
+			local target = Vector3.new(0, 2.75, 0)
+			local radius = 6.9
+			local camY = target.Y + 1.1 + math.sin(os.clock() * 0.6) * 0.2
 			pvCam.CFrame = CFrame.lookAt(
 				Vector3.new(math.cos(pvAngle) * radius, camY, math.sin(pvAngle) * radius),
 				target
@@ -10332,6 +10516,29 @@ end)()
 		return dummyCache
 	end
 
+	-- shared first-person viewmodel exclusion: Humanoid-carrying viewmodels
+	-- (FirearmsViewmodel & friends, parented to the camera or the workspace)
+	-- sit ~1-2 studs off the camera, project within pixels of the crosshair
+	-- and ALWAYS won the FOV contest — the snapline pointed at the muzzle.
+	local VM_NAMES = {
+		FirearmsViewmodel = true, ShotgunViewmodel = true, PipePistolViewmodel = true,
+		RocketViewmodel = true, SwingingHands = true, Viewmodel = true,
+	}
+	local function isViewmodelModel(model)
+		if not model then return false end
+		local okN, n = pcall(function() return tostring(model.Name) end)
+		if okN and n then
+			if VM_NAMES[n] then return true end
+			if string.find(string.lower(n), "viewmodel", 1, true) then return true end
+		end
+		local cam = workspace and workspace.CurrentCamera
+		if cam then
+			local okP, res = pcall(function() return model:IsDescendantOf(cam) end)
+			if okP and res then return true end
+		end
+		return false
+	end
+
 	-- deep NPC scan cache (3s): every Humanoid model in the map regardless
 	-- of folder name. The named-folder fast path misses NPCs stored elsewhere
 	-- this is what makes the snapline acquire targets outside GunRange.
@@ -10345,7 +10552,8 @@ end)()
 			local ws = workspace
 			local lchar = lp.Character
 			for _, d in ipairs(ws:GetDescendants()) do
-				if d and d:IsA("Model") and d ~= lchar and (not lchar or not d:IsDescendantOf(lchar)) then
+				if d and d:IsA("Model") and d ~= lchar and (not lchar or not d:IsDescendantOf(lchar))
+					and not isViewmodelModel(d) then
 					local okH, hum = pcall(function() return d:FindFirstChildOfClass("Humanoid") end)
 					if okH and hum then
 						local okHp, hp = pcall(function() return hum.Health end)
@@ -10382,8 +10590,17 @@ end)()
 		local lchar = lp.Character
 		local lhrp = lchar and lchar:FindFirstChild("HumanoidRootPart")
 		local best, bestD = nil, fov
+		-- belt and braces: nothing legit to shoot is within 1.5 studs of the camera
+		local function tooCloseToCamera(pos)
+			local cam = workspace and workspace.CurrentCamera
+			if not cam then return false end
+			local okP, cp = pcall(function() return cam.CFrame.Position end)
+			if not okP or not cp or not pos then return false end
+			return (pos - cp).Magnitude < 1.5
+		end
 		local function consider(model)
 			if not model then return end
+			if isViewmodelModel(model) then return end
 			-- named test dummies don't need a Humanoid to be valid aim targets;
 			-- OVX flags range dummies with a RangeDummy attribute too
 			local isDummy = (model.Name ~= nil and DUMMY_NAMES[model.Name] == true)
@@ -10406,6 +10623,7 @@ end)()
 				if okKind and isPart then part = model end
 			end
 			if not part then return end
+			if tooCloseToCamera(part.Position) then return end
 			local okSp, sp, on = pcall(function() return camera:WorldToViewportPoint(part.Position) end)
 			if okSp and on and sp.Z > 0 then
 				local d = (Vector2.new(sp.X, sp.Y) - crosshair).Magnitude
