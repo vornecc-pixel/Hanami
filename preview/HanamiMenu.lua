@@ -2699,12 +2699,11 @@ for i = 1, LINE_POOL do
 end
 local arrowCells = {}
 for i = 1, ARROW_POOL do
-	local arrow = new("TextLabel", {
+	local arrow = new("ImageLabel", {
 		Parent = espLayer, BackgroundTransparency = 1,
 		Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5),
-		FontFace = pfont(Enum.FontWeight.Bold), Text = "▲", TextSize = 14,
-		TextColor3 = Color3.fromRGB(255, 255, 255),
-		TextStrokeTransparency = 0.35, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		Image = DLL_ARROW, ImageColor3 = Color3.fromRGB(255, 255, 255),
+		ScaleType = Enum.ScaleType.Fit,
 		Visible = false, ZIndex = hudLayer0,
 	})
 	local dist = new("TextLabel", {
@@ -3008,24 +3007,29 @@ local function renderESP()
 								local m = math.sqrt(adx * adx + ady * ady)
 								if m > 1 then
 									adx, ady = adx / m, ady / m
-									local rad = math.min(vp.X, vp.Y) * 0.40
-									local ax, ay = cx + adx * rad, cy + ady * rad
+									local apad = arrowSize + 10
+									local tx = math.huge
+									local ty = math.huge
+									if adx > 0 then tx = (vp.X - apad - cx) / adx elseif adx < 0 then tx = (-apad - cx) / adx end
+									if ady > 0 then ty = (vp.Y - apad - cy) / ady elseif ady < 0 then ty = (-apad - cy) / ady end
+									local t = math.min(tx, ty)
+									if t == math.huge or t < 0 then t = 120 end
+									local ax, ay = cx + adx * t, cy + ady * t
 									usedArrow = usedArrow + 1
 									local a = arrowCells[usedArrow]
 									local akey = arrowSize * 1000 + arrowTextSize
 									if a.key ~= akey then
 										a.key = akey
 										a.arrow.Size = UDim2.fromOffset(arrowSize, arrowSize)
-										a.arrow.TextSize = math.floor(arrowSize * 0.78)
 										a.dist.TextSize = arrowTextSize
 									end
 									a.arrow.Visible = true
 									a.arrow.Position = UDim2.fromOffset(ax, ay)
-									a.arrow.Rotation = math.deg(math.atan2(ady, adx)) + 90
-									a.arrow.TextColor3 = col
+									a.arrow.Rotation = math.deg(math.atan2(ady, adx)) - 90 -- DLL_ARROW points down at rest
+									a.arrow.ImageColor3 = col
 									a.dist.Visible = true
-									local off = arrowSize * 0.5 + 8
-									a.dist.Position = UDim2.fromOffset(ax + adx * off, ay + ady * off)
+									local off = arrowSize * 0.5 + 6
+									a.dist.Position = UDim2.fromOffset(ax - adx * off, ay - ady * off)
 									a.dist.Text = string.format("%dm", math.floor(dist + 0.5))
 									a.dist.TextColor3 = col
 								end
@@ -5740,6 +5744,36 @@ do
 		LayoutOrder = nextRow(),
 	})
 	new("UIListLayout", { Parent = pickerList, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) })
+	-- mouse wheel scrolls the list (not the page behind it) while hovering it;
+	-- the page is frozen for as long as the pointer is over the open picker
+	local pickerHover = false
+	pickerList.MouseEnter:Connect(function()
+		pickerHover = true
+		page.ScrollingEnabled = false
+	end)
+	pickerList.MouseLeave:Connect(function()
+		pickerHover = false
+		page.ScrollingEnabled = true
+	end)
+	trackConnection(UserInputService.InputChanged:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseWheel then
+			return
+		end
+		if not pickerList.Visible or not pickerHover then
+			return
+		end
+		local delta = (input.Position and input.Position.Z or 0) * 60
+		local ok, y = pcall(function() return pickerList.CanvasPosition.Y end)
+		if ok then
+			local maxY = 0
+			pcall(function() maxY = pickerList.AbsoluteCanvasSize.Y - pickerList.AbsoluteSize.Y end)
+			local nextY = math.clamp((tonumber(y) or 0) - delta, 0, math.max(0, maxY))
+			local ok2 = pcall(function() pickerList.CanvasPosition = Vector2.new(0, nextY) end)
+			if not ok2 then
+				pickerList.CanvasPosition = Vector2.new(0, math.max(0, (tonumber(y) or 0) - delta))
+			end
+		end
+	end))
 	local pickerBuilt = false
 	pickerBtn.MouseButton1Click:Connect(function()
 		local open = not pickerList.Visible
@@ -7630,8 +7664,22 @@ HanamiColorWheel = (function()
 		end
 	end))
 
-	dim.InputBegan:Connect(function()
-		closeWheel() -- click-outside keeps the current pick
+	dim.InputBegan:Connect(function(input)
+		-- the dim sits behind everything so it also sees pad/hue presses —
+		-- ignore clicks that land on the panel or during an active drag
+		if dragging then
+			return
+		end
+		local inside = false
+		pcall(function()
+			local p = panel.AbsolutePosition
+			local s = panel.AbsoluteSize
+			local pos = (input and input.Position) or UserInputService:GetMouseLocation()
+			inside = pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y
+		end)
+		if not inside then
+			closeWheel()
+		end
 	end)
 	cancelBtn.MouseButton1Click:Connect(function()
 		if flagName then
