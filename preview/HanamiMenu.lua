@@ -520,7 +520,7 @@ local DEFAULTS = {
 	fv_timecycle = "Default",
 	-- Misc / Exploits
 	speed_enabled = false,
-	spd_value = 50,          -- OVX "Speed" (studs) — velocity magnitude, 1–150
+	spd_value = 5,           -- extra studs on top of WalkSpeed, 1–10
 	spd_movemode = "MoveDirection",  -- or "Direct" (camera-relative WASD)
 	spd_custom = true,       -- OVX "Custom Properties" — friction swap
 	spider = false,
@@ -4790,7 +4790,7 @@ UI.TIPS = {
 	fv_nofog = "State flag: want fog disabled. Apply from your code via Hanami.OnFlag.",
 	fv_timecycle = "Lighting time-of-day profile label. Applied by your own code.",
 	speed_enabled = "Speed override (OVX velocity method): sets your horizontal walk velocity. Works on foot; ignored while Climbing.",
-	spd_value = "Speed (studs): horizontal velocity magnitude applied while moving (OVX: MoveDirection or camera-relative Direct).",
+	spd_value = "Extra speed (studs): added on top of your own walk speed while moving (1–10). Works in both Move Mode directions.",
 	spd_movemode = "Move Mode: MoveDirection = your character move direction; Direct = camera-relative WASD vector (OVX calculateMoveVector).",
 	spd_custom = "Custom Properties: swaps your character part friction (OVX frictionTable) so velocity-based speed actually moves you. Restores on disable.",
 	spider = "Spider: climb up obstacles by walking into them (Velocity default; Impulse / CFrame / Part modes).",
@@ -5970,7 +5970,7 @@ do
 	local s1 = makeSection(colL, "Movement")
 	makeToggle(s1, "Speed", "speed_enabled")
 	makeDropdown(s1, "Move Mode", "spd_movemode", { "MoveDirection", "Direct" })
-	makeSlider(s1, "Speed", "spd_value", 1, 150, 1, " studs")
+	makeSlider(s1, "Extra speed", "spd_value", 1, 10, 1, " studs")
 	makeToggle(s1, "Custom Properties", "spd_custom")
 
 	local spiderSec = makeSection(colL, "Spider")
@@ -10348,7 +10348,7 @@ end)()
 
 -- ============================ MOVEMENT: SPEED / SPIDER / FREECAM ============================
 -- Speed / Spider / Freecam ported from the OVX source (vape 1:1).
--- Speed = velocity method with MoveDirection/Direct + Custom Properties friction.
+-- Speed = additive extra studs over WalkSpeed (1–10), MoveDirection/Direct + Custom Properties friction.
 -- Spider = Velocity / Impulse / CFrame / Part climb modes.
 -- Freecam = Classic (camera-controller hook) or Roblox (native FreeCamera module).
 ;(function()
@@ -10439,12 +10439,16 @@ end)()
 		end
 	end
 
-	-- OVX/vape speedVelocity, Velocity method (1:1): horizontal velocity = move
-	-- direction * value, vertical velocity preserved
+	-- speedVelocity: additive extra studs on top of the Humanoid's own
+	-- WalkSpeed (clamped 1–10); horizontal only, vertical velocity preserved
+	-- (OVX's method sets absolute velocity; Hanami wants extra studs only)
 	local function speedVelocity(value, moveDirection)
 		local char, hum, root = charInfo()
 		if not root then return end
-		setVel(root, (moveDirection * value) + v3new(0, velOf(root).Y, 0))
+		local base = tonumber(hum and hum.WalkSpeed) or 16
+		local extra = tonumber(value) or 5
+		if extra < 1 then extra = 1 elseif extra > 10 then extra = 10 end
+		setVel(root, (moveDirection * (base + extra)) + v3new(0, velOf(root).Y, 0))
 	end
 
 	local function speedStop()
@@ -10468,7 +10472,7 @@ end)()
 				local okState, state = pcall(function() return hum:GetState() end)
 				if okState and state == Enum.HumanoidStateType.Climbing then return end
 				local movevec = Flags.spd_movemode == "Direct" and calculateMoveVector(v3new(a + d, 0, w + s)) or hum.MoveDirection
-				speedVelocity(tonumber(Flags.spd_value) or 50, movevec)
+				speedVelocity(tonumber(Flags.spd_value) or 5, movevec)
 			end)
 		end)
 	end
