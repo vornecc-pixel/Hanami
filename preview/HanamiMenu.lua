@@ -9260,6 +9260,7 @@ end)()
 				local okG, res = pcall(getTarget)
 				_saTarget = (okG and res) or nil
 			end
+			pcall(function() Hanami._saTargetModel = _saTarget and _saTarget.model or nil end)
 			local tgt = _saTarget
 			local cam = workspace and workspace.CurrentCamera
 			local wantSnap, wantCross = Flags.sa_snapline, Flags.sa_cross
@@ -9662,6 +9663,514 @@ end)()
 				end
 			end
 		end
+	end))
+end)()
+
+-- ============================ COMBAT TOOLS ============================
+-- Kill aura + auto farm. Both send the same GatheringRemotes.Swing packet a
+-- manual swing sends (flesh=true for player hits, false for node strikes);
+-- the server grades every claim, so cadence follows the tool's SwingTime.
+;(function()
+	local lp = LocalPlayer
+
+	local function attrSafe(inst, name)
+		local ok, v = pcall(function() return inst:GetAttribute(name) end)
+		return ok and v or nil
+	end
+
+	local function sameTeam(player)
+		if player == lp then return true end
+		local mine, theirs = lp.Team, player.Team
+		if mine ~= nil and theirs ~= nil then return mine == theirs end
+		return false
+	end
+
+	-- attribute-based relation: TeamId / TeamMates / ClanId (+ClanWars/Allies);
+	-- falls back to Team comparison for servers without the attributes
+	local function relation(plr)
+		if plr == lp then return "self" end
+		local myTeam = attrSafe(lp, "TeamId")
+		if myTeam ~= nil and myTeam ~= 0 and attrSafe(plr, "TeamId") == myTeam then return "team" end
+		local mates = attrSafe(lp, "TeamMates")
+		if type(mates) == "string" and string.find(mates, "," .. tostring(plr.UserId) .. ",", 1, true) then return "team" end
+		local myClan, theirClan = attrSafe(lp, "ClanId"), attrSafe(plr, "ClanId")
+		if myClan ~= nil and theirClan ~= nil and myClan ~= theirClan then
+			local wars = attrSafe(lp, "ClanWars")
+			if type(wars) == "string" and string.find(wars, "," .. tostring(theirClan) .. ",", 1, true) then return "enemy" end
+			local allies = attrSafe(lp, "ClanAllies")
+			if type(allies) == "string" and string.find(allies, "," .. tostring(theirClan) .. ",", 1, true) then return "ally" end
+		end
+		if sameTeam(plr) then return "team" end
+		return "neutral"
+	end
+
+	local function meleeTool()
+		local char = lp.Character
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		if not tool then return nil end
+		if tonumber(tool:GetAttribute("SwingTime")) == nil then return nil end
+		return tool
+	end
+
+	-- gathering swing remote + weakspot (ChopMark) helpers
+	local swingRemote = nil
+	local function gatheringRemotes()
+		local ok, gr = pcall(function() return RS and RS:FindFirstChild("GatheringRemotes") or nil end)
+		return ok and gr or nil
+	end
+	local function swingRemoteGet()
+		if swingRemote and swingRemote.Parent then return swingRemote end
+		local gr = gatheringRemotes()
+		swingRemote = gr and gr:FindFirstChild("Swing") or nil
+		return swingRemote
+	end
+	local function swingTimeNow()
+		local gr = gatheringRemotes()
+		return (gr and attrSafe(gr, "ClientHits") == true) and (workspace and workspace.GetServerTimeNow and workspace:GetServerTimeNow()) or nil
+	end
+
+	local function markValid(node)
+		local cf = attrSafe(node, "MarkCF")
+		if typeof(cf) ~= "CFrame" then return nil end
+		local r = attrSafe(node, "MarkR")
+		if typeof(r) ~= "number" or typeof(attrSafe(node, "MarkSeed")) ~= "number"
+			or typeof(attrSafe(node, "MarkW")) ~= "number" or r <= 0 then return nil end
+		return cf
+	end
+
+	local function claimPartFor(node, pos)
+		local best, bestD, fallback, fbD = nil, nil, nil, nil
+		local ok, descendants = pcall(function() return node:GetDescendants() end)
+		if not ok or type(descendants) ~= "table" then return nil end
+		for _, p in ipairs(descendants) do
+			if p:IsA("BasePart") then
+				local d = (p.Position - pos).Magnitude
+				local visual = p:FindFirstAncestor("ChopMark") ~= nil
+				if not visual and p.CanQuery ~= false then
+					if not bestD or d < bestD then best, bestD = p, d end
+				elseif not fbD or d < fbD then
+					fallback, fbD = p, d
+				end
+			end
+		end
+		return best or fallback
+	end
+
+	local function swingClaimFlesh(part)
+		local remote = swingRemoteGet()
+		if not (remote and typeof(part) == "Instance" and part.Parent) then return false end
+		local st = swingTimeNow()
+		pcall(remote.FireServer, remote, part, part.Position, st, true)
+		return true
+	end
+
+	local function swingNodeClaim(node)
+		local remote = swingRemoteGet()
+		if not (remote and node and node.Parent) then return false end
+		local aimPos
+		local mark = markValid(node)
+		if mark then
+			aimPos = mark.Position
+		else
+			local okP, cf = pcall(function() return node:GetPivot().Position end)
+			aimPos = okP and typeof(cf) == "Vector3" and cf or nil
+		end
+		if not aimPos then return false end
+		local part = claimPartFor(node, aimPos)
+		if not part then return false end
+		local st = swingTimeNow()
+		pcall(remote.FireServer, remote, part, aimPos, st, false)
+		return true
+	end
+
+	local NPC_FOLDERS = { "Sleepers", "Scientists", "Animals" }
+	local function npcTargetRoots()
+		local out = {}
+		if not (workspace and workspace.FindFirstChild) then return out end
+		pcall(function()
+			for _, fname in ipairs(NPC_FOLDERS) do
+				local folder = workspace:FindFirstChild(fname)
+				if folder then
+					for _, mdl in ipairs(folder:GetDescendants()) do
+						if mdl:IsA("Model") and mdl.Parent then
+							local h2 = mdl:FindFirstChildOfClass("Humanoid")
+							if h2 and h2.Health and h2.Health > 0 and not attrSafe(mdl, "Downed") then
+								local p2 = mdl:FindFirstChild("HumanoidRootPart") or mdl.PrimaryPart or mdl:FindFirstChild("Head")
+								if p2 then out[#out + 1] = p2 end
+							end
+						end
+					end
+				end
+			end
+			local gr = workspace:FindFirstChild("GunRange")
+			local dum = gr and gr:FindFirstChild("Dummies")
+			if dum then
+				for _, mdl in ipairs(dum:GetChildren()) do
+					local h2 = mdl and mdl:FindFirstChildOfClass("Humanoid")
+					if h2 and h2.Health and h2.Health > 0 then
+						local p2 = mdl:FindFirstChild("HumanoidRootPart") or mdl.PrimaryPart or mdl:FindFirstChild("Head")
+						if p2 then out[#out + 1] = p2 end
+					end
+				end
+			end
+		end)
+		return out
+	end
+
+	-- ——— KILL AURA ———
+	local kaLastAt, kaTickAt = 0, 0
+	trackConnection(RunService.Heartbeat:Connect(function()
+		if not Flags.ka_enabled then return end
+		local kaNow = os.clock()
+		if kaNow - kaTickAt < 0.1 then return end
+		kaTickAt = kaNow
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not (hum and hum.Health and hum.Health > 0) then return end
+		local tool = meleeTool()
+		if not tool then return end
+		local root = char:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		local swingTime = tonumber(tool:GetAttribute("SwingTime")) or 0.9
+		local cadence = math.max(swingTime, 0.85)
+		local interval = math.clamp(cadence / math.max((tonumber(Flags.ka_speed) or 10) / 10, 0.1), 0.2, math.huge)
+		local reach = tonumber(tool:GetAttribute("Reach")) or 9
+		local maxRange = math.min(tonumber(Flags.ka_range) or 8, reach + 2.5)
+		local now = os.clock()
+		if now - kaLastAt < interval then return end
+		local best, bestD = nil, math.huge
+		pcall(function()
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= lp and not (Flags.ka_team_check and relation(plr) == "team") then
+					local c = plr.Character
+					local h2 = c and c:FindFirstChildOfClass("Humanoid")
+					local r2 = c and (c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart)
+					if h2 and r2 and h2.Health and h2.Health > 0 and not attrSafe(c, "Downed") then
+						local d = (r2.Position - root.Position).Magnitude
+						if d <= maxRange and d < bestD then best, bestD = r2, d end
+					end
+				end
+			end
+		end)
+		if Flags.ka_npc ~= false then
+			for _, r2 in ipairs(npcTargetRoots()) do
+				local d = (r2.Position - root.Position).Magnitude
+				if d <= maxRange and d < bestD then best, bestD = r2, d end
+			end
+		end
+		if best and swingClaimFlesh(best) then
+			kaLastAt = now
+		end
+	end))
+
+	-- ——— AUTO FARM NODES ———
+	local AF_NODE_NAMES = {
+		Tree = "Trees", StoneRock = "Stone", MetalOre = "Metal", SulfurOre = "Sulfur",
+		Boulder = "Boulders", Hemp = "Hemp",
+	}
+	local AF_INSTANT_TIME = 0.3
+	local afCS = nil
+	pcall(function() afCS = game:GetService("CollectionService") end)
+	local afOverlap = nil
+	pcall(function()
+		if type(OverlapParams) == "table" and OverlapParams.new then
+			afOverlap = OverlapParams.new()
+			afOverlap.FilterType = Enum.RaycastFilterType.Exclude
+		end
+	end)
+
+	local afLastAt, afScanAt, afEquipAt, afTickAt = 0, 0, 0, 0
+	local afTarget = nil
+	local afOrigSwing = setmetatable({}, { __mode = "k" })
+
+	local function afFilter()
+		local f = Flags.af_filter
+		if type(f) == "string" and f ~= "" then return f end
+		return "All"
+	end
+	local function nodeMatchesFilter(kind, filter)
+		if not filter or filter == "All" then return true end
+		if filter == "Ore" then return kind == "Stone" or kind == "Metal" or kind == "Sulfur" end
+		return kind == filter
+	end
+	local function afKindOf(node)
+		return AF_NODE_NAMES[node.Name] or "Crops"
+	end
+	local function isMeleeTool(t)
+		return t and t:IsA("Tool") and tonumber(t:GetAttribute("SwingTime")) ~= nil
+	end
+	local function preferredToolName(kind)
+		if kind == "Trees" or kind == "Crops" or kind == "Hemp" then return "Hatchet" end
+		return "Pickaxe"
+	end
+	local function ensureMelee(kind)
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hum then return nil end
+		local tool = char:FindFirstChildOfClass("Tool")
+		local want = kind and preferredToolName(kind) or nil
+		if isMeleeTool(tool) and (not want or string.find(tool.Name, want, 1, true)) then return tool end
+		if Flags.af_autoequip == false then return isMeleeTool(tool) and tool or nil end
+		local now = os.clock()
+		if now - afEquipAt < 0.8 then return isMeleeTool(tool) and tool or nil end
+		afEquipAt = now
+		local bp = nil
+		pcall(function() bp = lp:FindFirstChild("Backpack") end)
+		if not bp then return isMeleeTool(tool) and tool or nil end
+		local chosen = want and bp:FindFirstChild(want) or nil
+		if not isMeleeTool(chosen) then
+			for _, t in ipairs(bp:GetChildren()) do
+				if isMeleeTool(t) then chosen = t break end
+			end
+		end
+		if isMeleeTool(chosen) then
+			pcall(function() hum:EquipTool(chosen) end)
+			return char:FindFirstChildOfClass("Tool") or chosen
+		end
+		return isMeleeTool(tool) and tool or nil
+	end
+	local function applyInstantSwing(tool)
+		if not Flags.af_instant or not tool then return end
+		local st = tonumber(tool:GetAttribute("SwingTime"))
+		if not st then return end
+		if afOrigSwing[tool] == nil and st > AF_INSTANT_TIME then afOrigSwing[tool] = st end
+		if st > AF_INSTANT_TIME then
+			pcall(function() tool:SetAttribute("SwingTime", AF_INSTANT_TIME) end)
+		end
+	end
+	local function findTarget(maxRange, filter)
+		local char = lp.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not root then return nil end
+		local rp = root.Position
+		local best, bestD = nil, math.huge
+		-- 1) active weakspots first (only a handful exist at a time)
+		if afCS then
+			pcall(function()
+				for _, node in ipairs(afCS:GetTagged("ChopMark")) do
+					if node.Parent and not attrSafe(node, "Felled") then
+						local mark = markValid(node)
+						if mark and nodeMatchesFilter(afKindOf(node), filter) then
+							local d = (mark.Position - rp).Magnitude
+							if d <= maxRange and d < bestD then best, bestD = node, d end
+						end
+					end
+				end
+			end)
+		end
+		if best then return best end
+		-- 2) one engine-side overlap query instead of scanning every node
+		if workspace and workspace.GetPartBoundsInRadius and afOverlap then
+			pcall(function()
+				afOverlap.FilterDescendantsInstances = { char, workspace.CurrentCamera }
+				local parts = workspace:GetPartBoundsInRadius(rp, maxRange, afOverlap)
+				if type(parts) ~= "table" then return end
+				for _, part in ipairs(parts) do
+					local model = part:FindFirstAncestorOfClass("Model") or part.Parent
+					if model and model.Parent and AF_NODE_NAMES[model.Name]
+						and not attrSafe(model, "Felled")
+						and nodeMatchesFilter(afKindOf(model), filter) then
+						local d = (part.Position - rp).Magnitude
+						if d <= maxRange and d < bestD then best, bestD = model, d end
+					end
+				end
+			end)
+		end
+		return best
+	end
+
+	trackConnection(RunService.Heartbeat:Connect(function()
+		if not Flags.af_enabled then return end
+		local now = os.clock()
+		if now - afTickAt < 0.1 then return end
+		afTickAt = now
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not (hum and hum.Health and hum.Health > 0) or attrSafe(char, "Downed") then return end
+		local wantedRange = tonumber(Flags.af_range) or 12
+		if now - afScanAt > 0.25 or not (afTarget and afTarget.Parent) then
+			afScanAt = now
+			afTarget = findTarget(wantedRange + 2, afFilter())
+		end
+		local target = afTarget
+		if not target then return end
+		local tool = ensureMelee(afKindOf(target))
+		if not tool then return end
+		applyInstantSwing(tool)
+		local reach = tonumber(tool:GetAttribute("Reach")) or 9
+		local maxRange = math.min(wantedRange, reach + 1.5)
+		local root = char:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		local okP, pos = pcall(function() return target:GetPivot().Position end)
+		if not okP or (pos - root.Position).Magnitude > maxRange then
+			afTarget = nil
+			return
+		end
+		local swingTime = tonumber(tool:GetAttribute("SwingTime")) or 0.9
+		-- the client attribute does NOT replicate; the server grades claims
+		-- against the ORIGINAL SwingTime, so cadence uses the snapshot
+		local cadenceBase = afOrigSwing[tool] or math.max(swingTime, 0.85)
+		local interval = math.clamp(cadenceBase / math.max((tonumber(Flags.af_speed) or 10) / 10, 0.1), 0.2, math.huge)
+		if now - afLastAt < interval then return end
+		if swingNodeClaim(target) then
+			afLastAt = now
+		end
+	end))
+
+	-- restore any SwingTime we lowered if the menu unloads
+	trackConnection({ Disconnect = function()
+		for t, v in pairs(afOrigSwing) do
+			pcall(function() t:SetAttribute("SwingTime", v) end)
+		end
+		for k in pairs(afOrigSwing) do afOrigSwing[k] = nil end
+		afTarget = nil
+	end })
+end)()
+
+-- ============================ HITSOUNDS ============================
+-- Downloads the .mp3 assets once (cached under hanami_hitsounds/ via
+-- getcustomasset), then plays head/body on the server's HitMarker
+-- confirmations for all three weapon families, and the kill sound when the
+-- silent-aim target dies inside a 1.5s window after a confirmed hit.
+;(function()
+	local lp = LocalPlayer
+	local HITSOUND_BASE = "https://raw.githubusercontent.com/crisnigh7-wq/test1234/main/hitsounds/"
+	local HITSOUND_DIR = "hanami_hitsounds"
+	local hitsound = {
+		loaded = false,
+		loading = false,
+		assets = {},
+		names = {
+			"Amongus", "Ara", "Cod", "Coin", "Csgo", "Fatality", "Gamesense", "Landing",
+			"Neverlose", "Noname", "Parry", "Rifk7", "Rust", "Snap", "Uwu",
+		},
+	}
+	local function preload()
+		if hitsound.loading then return end
+		hitsound.loading = true
+		pcall(function()
+			if type(isfolder) == "function" and not isfolder(HITSOUND_DIR) then
+				if type(makefolder) == "function" then makefolder(HITSOUND_DIR) end
+			end
+		end)
+		local loaded = 0
+		for _, name in ipairs(hitsound.names) do
+			local filePath = HITSOUND_DIR .. "/" .. name:lower() .. ".mp3"
+			local ok, asset = pcall(function()
+				if type(isfile) == "function" and not isfile(filePath) then
+					local data = game:HttpGet(HITSOUND_BASE .. name:lower() .. ".mp3")
+					if data and #data > 0 and type(writefile) == "function" then
+						writefile(filePath, data)
+					end
+					task.wait(0.1)
+				end
+				if type(getcustomasset) == "function" then return getcustomasset(filePath) end
+				return nil
+			end)
+			if ok and asset then
+				hitsound.assets[name] = asset
+				loaded = loaded + 1
+			end
+		end
+		hitsound.loaded = true
+		hitsound.loading = false
+	end
+	task.spawn(preload)
+
+	local function soundPlayer(asset, volume, pitch)
+		pcall(function()
+			local snd = Instance.new("Sound")
+			snd.SoundId = asset
+			snd.Volume = tonumber(volume) or 1
+			snd.PlaybackSpeed = tonumber(pitch) or 1
+			local cam = workspace and workspace.CurrentCamera
+			snd.Parent = cam or lp
+			snd:Play()
+			local okEnded = pcall(function() snd.Ended:Once(function() pcall(function() snd:Destroy() end) end) end)
+			if not okEnded then
+				-- fallback: self-destruct after a generous window
+				task.delay(6, function() pcall(function() snd:Destroy() end) end)
+			end
+		end)
+	end
+
+	local function playHitsound(category)
+		if not hitsound.loaded then return end
+		if Flags["hs_" .. category .. "_enabled"] ~= true then return end
+		local asset = hitsound.assets[tostring(Flags["hs_" .. category .. "_sound"] or "")]
+		if not asset then return end
+		local vol = (tonumber(Flags["hs_" .. category .. "_volume"]) or 10) / 10
+		local pitch = (tonumber(Flags["hs_" .. category .. "_pitch"]) or 10) / 10
+		soundPlayer(asset, vol, pitch)
+	end
+
+	-- preview hook consumed by the Combat tab buttons
+	HanamiHitsounds = {
+		preview = function(category)
+			hitsound.loading = true -- don't race the preloader's flags
+			local asset = hitsound.assets[tostring(Flags["hs_" .. category .. "_sound"] or "")]
+			local vol = (tonumber(Flags["hs_" .. category .. "_volume"]) or 10) / 10
+			local pitch = (tonumber(Flags["hs_" .. category .. "_pitch"]) or 10) / 10
+			if asset then
+				soundPlayer(asset, vol, pitch)
+			else
+				pcall(function() Hanami.Notify("Hitsounds", "Sounds still downloading — try again in a moment.", 2.2) end)
+			end
+			hitsound.loading = false
+		end,
+		isLoaded = function() return hitsound.loaded end,
+	}
+
+	-- HitMarker confirmations (string zone "head"/"body"; anything else = body)
+	local killWindowUntil = 0
+	task.spawn(function()
+		if not RS then return end
+		for _ = 1, 30 do
+			local ready = true
+			for _, fname in ipairs({ "GatheringRemotes", "BowRemotes", "FirearmsRemotes" }) do
+				local f = RS:FindFirstChild(fname)
+				if not (f and f:FindFirstChild("HitMarker")) then ready = false break end
+			end
+			if ready then break end
+			task.wait(1)
+		end
+		for _, fname in ipairs({ "GatheringRemotes", "BowRemotes", "FirearmsRemotes" }) do
+			local f = RS:FindFirstChild(fname)
+			local r = f and f:FindFirstChild("HitMarker")
+			if r then
+				local isRemote = false
+				pcall(function() isRemote = r:IsA("RemoteEvent") end)
+				if isRemote then
+					trackConnection(r.OnClientEvent:Connect(function(a1)
+						if typeof(a1) == "string" then
+							playHitsound(a1 == "head" and "head" or "body")
+							killWindowUntil = os.clock() + 1.5
+						else
+							playHitsound("body")
+						end
+					end))
+				end
+			end
+		end
+	end)
+
+	-- kill watch: rebinds Humanoid.Died onto whatever the silent aim is locked
+	-- on; a death inside the armed window = the shot killed it
+	local killWatchModel, killWatchConn = nil, nil
+	trackConnection(RunService.Heartbeat:Connect(function()
+		local m = rawget(Hanami, "_saTargetModel")
+		if m == killWatchModel then return end
+		killWatchModel = m
+		if killWatchConn then pcall(function() killWatchConn:Disconnect() end) killWatchConn = nil end
+		if not (typeof(m) == "Instance" and m.Parent) then return end
+		local hum = nil
+		pcall(function() hum = m:FindFirstChildOfClass("Humanoid") end)
+		if not hum then return end
+		pcall(function()
+			killWatchConn = hum.Died:Connect(function()
+				if os.clock() < killWindowUntil then playHitsound("kill") end
+			end)
+		end)
 	end))
 end)()
 
