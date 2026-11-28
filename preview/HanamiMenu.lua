@@ -3840,6 +3840,7 @@ end
 -- clocks for the throttled updates
 local slotClock, beltClock, staffClock, invClockTick = 0, 0, 0, 0
 local lowFpsClock = 0
+local hudClock = 0
 local lowFpsActive = false
 
 -- overlay show/hide animation style (Target Info card + Inventory panel)
@@ -3894,6 +3895,16 @@ if RunServiceE and RunServiceE.RenderStepped then
 			lowFpsClock = 0
 		end
 
+		-- heavy HUD section (own weapon strip, target resolution, card, ESP,
+		-- inventory/belt/staff) runs at 30 Hz — property writes at 60 Hz were
+		-- real frame cost. The vignette above stays at full rate.
+		hudClock = hudClock + dt
+		local hudDt = 0
+		if hudClock >= 1/30 then
+			hudDt = hudClock
+			hudClock = 0
+		end
+
 		-- damage vignette only; no numeric self-health readout
 		if hum then
 			local hp = hum.Health
@@ -3910,6 +3921,7 @@ if RunServiceE and RunServiceE.RenderStepped then
 			end
 		end
 
+		if hudDt > 0 then
 		-- own weapon
 		local equipped = char and char:FindFirstChildOfClass("Tool")
 		if equipped then
@@ -4177,7 +4189,7 @@ if RunServiceE and RunServiceE.RenderStepped then
 			end
 		end
 
-		invClockTick = invClockTick + dt
+		invClockTick = invClockTick + hudDt
 		if invClockTick >= 0.25 then
 			invClockTick = 0
 			if invWant then
@@ -4186,14 +4198,14 @@ if RunServiceE and RunServiceE.RenderStepped then
 		end
 
 		-- belt, 5 Hz
-		slotClock = slotClock + dt
+		slotClock = slotClock + hudDt
 		if slotClock >= 0.2 then
 			slotClock = 0
 			renderBelt()
 		end
 
 		-- staff, 2 Hz
-		staffClock = staffClock + dt
+		staffClock = staffClock + hudDt
 		if staffClock >= 0.5 then
 			staffClock = 0
 			if Flags.staff_detector then
@@ -4202,7 +4214,7 @@ if RunServiceE and RunServiceE.RenderStepped then
 		end
 
 		-- belt visibility + game HUD chrome, 1 Hz
-		beltClock = beltClock + dt
+		beltClock = beltClock + hudDt
 		if beltClock >= 1 then
 			beltClock = 0
 			pcall(applyBeltVisibility)
@@ -4211,6 +4223,7 @@ if RunServiceE and RunServiceE.RenderStepped then
 				pcall(applyGameHud)
 			end
 		end
+		end -- 30 Hz HUD section (hudDt gate)
 	end))
 end
 -- draggable HUD panels (header strips; the card's rest spot survives hide/show)
@@ -6887,9 +6900,17 @@ do
 		-- ===== tick: orbit camera, sim HP, project rig → 2D overlay =====
 		local pvAngle = 0.8
 		local function tick(dt)
+			-- menu closed: the frame doesn't render anyway — skip ALL work
+			-- (orbit writes + footer text + projection). menu open: 30 Hz.
+			local menuIsOpen = false
+			pcall(function() menuIsOpen = outline and outline.Visible == true end)
+			if not menuIsOpen then return end
+			pvClock = (pvClock or 0) + (tonumber(dt) or 0.016)
+			if pvClock < 1/30 then return end
+			local dv = pvClock
+			pvClock = 0
 			local pvAbs = viewport.AbsoluteSize
-			if pvAbs.X < 8 then return end -- panel collapsed / menu closed
-			local dv = tonumber(dt) or 0.016
+			if pvAbs.X < 8 then return end -- panel collapsed
 			pvAngle = pvAngle + dv * 0.35
 			local target = Vector3.new(0, 2.75, 0)
 			local radius = 6.9
@@ -10118,6 +10139,7 @@ end)
 	end
 
 	local lastGather, lastRender, lastCount = 0, 0, 0
+	local deepScanCache = {}
 	local gpool = {}
 	local gcount = 0
 	local function gpush(pos, label, color, d)
@@ -10166,8 +10188,23 @@ end)
 								else
 									local folder = workspace:FindFirstChild(cn)
 									if folder then
-										local kids = nil
-										pcall(function() kids = cat.deep and folder:GetDescendants() or folder:GetChildren() end)
+										local kids
+										if cat.deep then
+											-- GetDescendants at 10 Hz on a live folder is heavy;
+											-- 1 Hz is plenty for mob markers
+											local nowD = os.clock()
+											local dc = deepScanCache[cn]
+											if dc and dc.folder == folder and (nowD - dc.at) < 1 then
+												kids = dc.kids
+											else
+												local k = nil
+												pcall(function() k = folder:GetDescendants() end)
+												deepScanCache[cn] = { folder = folder, at = nowD, kids = k }
+												kids = k
+											end
+										else
+											pcall(function() kids = folder:GetChildren() end)
+										end
 										if kids then
 											for _, m in ipairs(kids) do
 												if m then
@@ -10906,6 +10943,8 @@ end)()
 	end
 
 	local saFrame = 0
+	local remotesCheckAt, coveredCache, coveredAt, coveredFor = 0, true, 0, nil
+	local saFovCache, saCenterCache, saShowCache = nil, nil, nil
 	if RunServiceE and RunServiceE.RenderStepped then
 		trackConnection(RunServiceE.RenderStepped:Connect(function()
 			local on = saActive and Flags.sa_enabled
@@ -10916,13 +10955,21 @@ end)()
 				_saTarget = nil
 				return
 			end
-			pcall(refreshRemotes)
-			pcall(refreshBowRemotes)
+			-- remote re-checks at 1 Hz, not per frame (they FindFirstChild
+			-- storm forever when the bow remotes don't exist)
+			if os.clock() - remotesCheckAt >= 1 then
+				remotesCheckAt = os.clock()
+				pcall(refreshRemotes)
+				pcall(refreshBowRemotes)
+			end
 			local centerPt = screenCenter()
 			local fov = tonumber(Flags.sa_fov) or 90
-			fovRing.Size = UDim2.fromOffset(fov * 2, fov * 2)
-			fovRing.Position = UDim2.fromOffset(centerPt.X, centerPt.Y)
-			fovRing.Visible = Flags.sa_show_fov and true or false
+			if saFovCache ~= fov or saCenterCache ~= centerPt or saShowCache ~= Flags.sa_show_fov then
+				saFovCache, saCenterCache, saShowCache = fov, centerPt, Flags.sa_show_fov
+				fovRing.Size = UDim2.fromOffset(fov * 2, fov * 2)
+				fovRing.Position = UDim2.fromOffset(centerPt.X, centerPt.Y)
+				fovRing.Visible = Flags.sa_show_fov and true or false
+			end
 			saFrame = saFrame + 1
 			if saFrame % 2 == 1 then
 				local okG, res = pcall(getTarget)
@@ -10938,7 +10985,13 @@ end)()
 			if cam and (wantSnap or wantCross) and tgt and tgt.part and tgt.part.Parent then
 				local okSp, sp, onScreen = pcall(function() return cam:WorldToViewportPoint(tgt.part.Position) end)
 				if okSp and onScreen and sp.Z > 0 then
-					local covered = not rayClear(cam.CFrame.Position, tgt.part.Position, tgt.model)
+					-- visibility ray at 10 Hz; the overlay draws every frame
+					if coveredFor ~= tgt.part or (os.clock() - coveredAt) >= 0.1 then
+						coveredFor = tgt.part
+						coveredAt = os.clock()
+						coveredCache = not rayClear(cam.CFrame.Position, tgt.part.Position, tgt.model)
+					end
+					local covered = coveredCache
 					local col = covered and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(60, 255, 60)
 					if useDrawingLines then
 						pcall(function()
@@ -11399,6 +11452,7 @@ end)()
 	pcall(refind)
 	local lastFind = os.clock()
 	local lastTool = nil -- last equipped tool; re-equipping builds fresh weapon
+	local wmApplyAt = 0
 	                   -- tables, so the cache must drop immediately or the
 	                   -- zeroed stats "slip" and recoil comes back
 
@@ -11413,6 +11467,12 @@ end)()
 			lastFind = 0
 			pcall(refind)
 		end
+
+		-- apply pass at 10 Hz — idempotent writes to the shared weapon-def
+		-- tables, no per-frame cadence needed (tool-change refind stays instant)
+		local wmNow = os.clock()
+		if wmNow - wmApplyAt < 0.1 then return end
+		wmApplyAt = wmNow
 
 		local noRec   = Flags.wm_norecoil
 		local noSpr   = Flags.wm_nospread
