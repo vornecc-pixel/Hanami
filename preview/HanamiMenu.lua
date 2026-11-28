@@ -8832,6 +8832,465 @@ end)
 	end))
 end)()
 
+-- ============================ SILENT AIM ============================
+-- Two selectable packet redirects, picked with the Mode dropdown:
+--   "Silent aim"    — vault-style: redirect Fire.direction toward the locked
+--                     target, suppress the game's duplicate Hit seeded by a[3],
+--                     and claim the hit ourselves after bullet travel time.
+--   "Snap on shot"  — OVX-style: redirect Fire.direction, suppress the game's
+--                     duplicate Hit seeded by a[4].id (the client's claim
+--                     counter), claim with that id after travel time. Bows
+--                     work here (shared.HeldViewCFrame is bent toward the
+--                     arc-solved aim point; the fire packet is NOT rewritten).
+-- Camera never moves either way. Streamed-in targets only.
+;(function()
+	local saActive = true
+	local lp = LocalPlayer
+	local FIRE_REMOTE, HIT_REMOTE
+	local remotesResolved = false
+
+	-- Bow remotes (resolved lazily — may not exist until a bow loads)
+	local BowRemotes, BowFire, BowLaunch, BowHit
+	local arrowSpeed, arrowGravity, arrowDrag = nil, 18, 0
+	local bowFlightHooked = false
+
+	-- latest firearm target, refreshed by the scan loop; the hook reads it
+	local _saTarget = nil
+
+	local function refreshRemotes()
+		if remotesResolved then return true end
+		if not RS then return false end
+		pcall(function()
+			local fr = RS:FindFirstChild("FirearmsRemotes")
+			local fire = fr and fr:FindFirstChild("Fire")
+			local hit = fr and fr:FindFirstChild("Hit")
+			if fire then FIRE_REMOTE = fire end
+			if hit then HIT_REMOTE = hit end
+		end)
+		remotesResolved = (FIRE_REMOTE ~= nil and HIT_REMOTE ~= nil)
+		return remotesResolved
+	end
+
+	local function refreshBowRemotes()
+		if not RS then return end
+		if not (BowFire and BowLaunch and BowHit) then
+			BowRemotes = RS:FindFirstChild("BowRemotes")
+			BowFire   = BowRemotes and BowRemotes:FindFirstChild("Fire")
+			BowLaunch = BowRemotes and BowRemotes:FindFirstChild("Launch")
+			BowHit    = BowRemotes and BowRemotes:FindFirstChild("Hit")
+		end
+		-- capture live arrow speed/gravity from the Flight event (server-authoritative)
+		if BowRemotes and not bowFlightHooked then
+			local flight = BowRemotes:FindFirstChild("Flight")
+			if flight then
+				bowFlightHooked = true
+				trackConnection(flight.OnClientEvent:Connect(function(...)
+					local args = { ... }
+					local rows = {}
+					if type(args[1]) == "table" and type(args[1][1]) == "table" then
+						for _, row in ipairs(args[1]) do
+							if type(row) == "table" then rows[#rows + 1] = { id = row[1], data = row[2] } end
+						end
+					else
+						rows[#rows + 1] = { id = args[1], data = args[2] }
+						for i = 3, #args do
+							if type(args[i]) == "table" then rows[#rows + 1] = { data = args[i] } end
+						end
+					end
+					for _, row in ipairs(rows) do
+						local d = row.data
+						if type(d) == "table" then
+							local v2 = d.vel or d.v0 or d.velocity
+							if typeof(v2) == "Vector3" and v2.Magnitude > 1 then arrowSpeed = v2.Magnitude end
+							local g2 = d.gravity or d.g
+							if type(g2) == "number" and g2 > 0 then arrowGravity = g2 end
+							local k2 = d.drag or d.k
+							if type(k2) == "number" and k2 >= 0 then arrowDrag = k2 end
+						end
+					end
+				end))
+			end
+		end
+	end
+	pcall(refreshRemotes)
+	pcall(refreshBowRemotes)
+
+	local function snapMode()
+		return tostring(Flags.sa_mode) == "Snap on shot"
+	end
+
+	-- team check that stays open in teamless games (compares Team only when both have one)
+	local function sameTeam(player)
+		if player == lp then return true end
+		local mine, theirs = lp.Team, player.Team
+		if mine ~= nil and theirs ~= nil then return mine == theirs end
+		return false
+	end
+
+	-- Low-arc ballistic solve: returns unit dir + flight time so a projectile
+	-- (speed s, gravity g) fired from eye lands on target. nil if out of range.
+	local function solveArc(eye, target, s, g)
+		local disp = target - eye
+		local flat = Vector3.new(disp.X, 0, disp.Z)
+		local dh = flat.Magnitude
+		if dh < 1e-3 then return ((disp.Magnitude > 1e-3 and disp.Unit) or nil), nil end
+		local dy = disp.Y
+		local s2 = s * s
+		local root = s2 * s2 - g * (g * dh * dh + 2 * dy * s2)
+		if root < 0 then return nil, nil end
+		local angle = math.atan((s2 - math.sqrt(root)) / (g * dh))
+		local dir = (flat.Unit * math.cos(angle) + Vector3.new(0, 1, 0) * math.sin(angle)).Unit
+		local flightTime = dh / (s * math.cos(angle))
+		return dir, flightTime
+	end
+
+	-- Rolling velocity sampler: 4-sample average of HRP world position deltas
+	local _velBuf = {}
+	local function sampleVelocity(player)
+		local char = player and player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return Vector3.new(0, 0, 0) end
+		local uid = player.UserId
+		if not _velBuf[uid] then _velBuf[uid] = { samples = {}, lastPos = hrp.Position, lastT = os.clock() } end
+		local buf = _velBuf[uid]
+		local now = os.clock()
+		local dt = now - buf.lastT
+		if dt > 0.005 then
+			local vel = (hrp.Position - buf.lastPos) / dt
+			buf.samples[#buf.samples + 1] = Vector3.new(vel.X, vel.Y, vel.Z)
+			if #buf.samples > 4 then table.remove(buf.samples, 1) end
+			buf.lastPos = hrp.Position
+			buf.lastT = now
+		end
+		if #buf.samples == 0 then return Vector3.new(0, 0, 0) end
+		local sum = Vector3.new(0, 0, 0)
+		for _, v in ipairs(buf.samples) do sum = sum + v end
+		return sum / #buf.samples
+	end
+
+	-- ray helper: exclude camera/character, target's own parts count as clear
+	local hasRaycast = type(RaycastParams) == "table" and type(RaycastParams.new) == "function"
+	local rayParams
+	if hasRaycast then
+		rayParams = RaycastParams.new()
+		pcall(function()
+			rayParams.FilterType = Enum.RaycastFilterType.Exclude
+			rayParams.IgnoreWater = true
+		end)
+	end
+	local function rayClear(from, to, model)
+		if not hasRaycast then return true end
+		local ws = workspace
+		if not ws then return true end
+		local filt = { lp.Character }
+		local cam = ws.CurrentCamera
+		if cam then filt[#filt + 1] = cam end
+		rayParams.FilterDescendantsInstances = filt
+		local hit = nil
+		local ok = pcall(function() hit = ws:Raycast(from, to - from, rayParams) end)
+		if not ok then return true end
+		if not hit then return true end
+		if model and hit.Instance then
+			local okDesc, isDesc = pcall(function() return hit.Instance:IsDescendantOf(model) end)
+			if okDesc and isDesc then return true end
+		end
+		return false
+	end
+
+	-- target acquisition shared by both modes (live position is re-read at fire time)
+	local function pickBone(model, bone, crosshair, camera)
+		if bone == "Head" then
+			return model:FindFirstChild("Head")
+		elseif bone == "Torso / HRP" then
+			return model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso")
+		end
+		local best, bestD
+		for _, p in ipairs(model:GetChildren()) do
+			if p:IsA("BasePart") then
+				local okSp, sp, on = pcall(function() return camera:WorldToViewportPoint(p.Position) end)
+				if okSp and on and sp.Z > 0 then
+					local d = (Vector2.new(sp.X, sp.Y) - crosshair).Magnitude
+					if not bestD or d < bestD then bestD = d; best = p end
+				end
+			end
+		end
+		return best
+	end
+
+	local NPC_FOLDERS = { "Sleepers", "Scientists", "Animals" }
+	local function getTarget()
+		local ws = workspace
+		if not ws then return nil end
+		local camera = ws.CurrentCamera
+		if not camera then return nil end
+		local m = UserInputService:GetMouseLocation()
+		local crosshair = Vector2.new(m.X, m.Y)
+		local fov = tonumber(Flags.sa_fov) or 90
+		local maxd = tonumber(Flags.sa_max_dist) or 0
+		local teamChk = Flags.sa_team_check
+		local bone = tostring(Flags.sa_bone or "Head")
+		local lchar = lp.Character
+		local lhrp = lchar and lchar:FindFirstChild("HumanoidRootPart")
+		local best, bestD = nil, fov
+		local function consider(model)
+			if not model then return end
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			if not (hum and hum.Health and hum.Health > 0) then return end
+			local hrp = model:FindFirstChild("HumanoidRootPart")
+			if maxd > 0 and lhrp and hrp and (hrp.Position - lhrp.Position).Magnitude > maxd then return end
+			local part = pickBone(model, bone, crosshair, camera)
+			if not part then return end
+			local okSp, sp, on = pcall(function() return camera:WorldToViewportPoint(part.Position) end)
+			if okSp and on and sp.Z > 0 then
+				local d = (Vector2.new(sp.X, sp.Y) - crosshair).Magnitude
+				if d <= bestD then bestD = d; best = { part = part, point = part.Position, model = model } end
+			end
+		end
+		pcall(function()
+			for _, pl in ipairs(Players:GetPlayers()) do
+				if pl ~= lp and not (teamChk and sameTeam(pl)) then consider(pl.Character) end
+			end
+		end)
+		if Flags.sa_target_npc ~= false then
+			pcall(function()
+				for _, fname in ipairs(NPC_FOLDERS) do
+					local folder = ws:FindFirstChild(fname)
+					if folder then
+						for _, mdl in ipairs(folder:GetChildren()) do consider(mdl) end
+					end
+				end
+				local gr = ws:FindFirstChild("GunRange")
+				local dum = gr and gr:FindFirstChild("Dummies")
+				if dum then for _, mdl in ipairs(dum:GetChildren()) do consider(mdl) end end
+			end)
+		end
+		return best
+	end
+
+	-- overlay drawings: FOV ring, snapline, target crosshair (frame-pooled)
+	local fovRing = new("Frame", {
+		Parent = espLayer, BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(180, 180),
+		Visible = false, ZIndex = hudLayer0,
+	})
+	new("UICorner", { Parent = fovRing, CornerRadius = UDim.new(1, 0) })
+	new("UIStroke", { Parent = fovRing, Color = Color3.fromRGB(255, 255, 255), Thickness = 1, Transparency = 0.65 })
+	local snapLineF = new("Frame", {
+		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = Color3.fromRGB(96, 255, 96),
+		BorderSizePixel = 0, Visible = false, ZIndex = hudLayer0,
+	})
+	local function placeSnap(ax, ay, bx, by, col)
+		local dx, dy = bx - ax, by - ay
+		local len = (dx * dx + dy * dy) ^ 0.5
+		if len < 1 or len > 4000 then snapLineF.Visible = false return end
+		snapLineF.Size = UDim2.fromOffset(len, 1)
+		snapLineF.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
+		snapLineF.Rotation = math.deg(math.atan2(dy, dx))
+		snapLineF.BackgroundColor3 = col
+		snapLineF.Visible = true
+	end
+	local crossV = new("Frame", {
+		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = Color3.fromRGB(96, 255, 96),
+		BorderSizePixel = 0, Size = UDim2.fromOffset(1, 12), Visible = false, ZIndex = hudLayer0,
+	})
+	local crossH = new("Frame", {
+		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = Color3.fromRGB(96, 255, 96),
+		BorderSizePixel = 0, Size = UDim2.fromOffset(12, 1), Visible = false, ZIndex = hudLayer0,
+	})
+	local function setCross(x, y, col)
+		crossV.Position = UDim2.fromOffset(x, y)
+		crossH.Position = UDim2.fromOffset(x, y)
+		crossV.BackgroundColor3 = col
+		crossH.BackgroundColor3 = col
+		crossV.Visible = true
+		crossH.Visible = true
+	end
+
+	local saFrame = 0
+	if RunServiceE and RunServiceE.RenderStepped then
+		trackConnection(RunServiceE.RenderStepped:Connect(function()
+			local on = saActive and Flags.sa_enabled
+			if not on then
+				fovRing.Visible = false
+				snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
+				_saTarget = nil
+				return
+			end
+			pcall(refreshRemotes)
+			pcall(refreshBowRemotes)
+			local m = UserInputService:GetMouseLocation()
+			local fov = tonumber(Flags.sa_fov) or 90
+			fovRing.Size = UDim2.fromOffset(fov * 2, fov * 2)
+			fovRing.Position = UDim2.fromOffset(m.X, m.Y)
+			fovRing.Visible = Flags.sa_show_fov and true or false
+			saFrame = saFrame + 1
+			if saFrame % 2 == 1 then
+				local okG, res = pcall(getTarget)
+				_saTarget = (okG and res) or nil
+			end
+			local tgt = _saTarget
+			local cam = workspace and workspace.CurrentCamera
+			local wantSnap, wantCross = Flags.sa_snapline, Flags.sa_cross
+			if cam and (wantSnap or wantCross) and tgt and tgt.part and tgt.part.Parent then
+				local okSp, sp, onScreen = pcall(function() return cam:WorldToViewportPoint(tgt.part.Position) end)
+				if okSp and onScreen and sp.Z > 0 then
+					local covered = not rayClear(cam.CFrame.Position, tgt.part.Position, tgt.model)
+					local col = covered and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(60, 255, 60)
+					if wantSnap then placeSnap(m.X, m.Y, sp.X, sp.Y, col) else snapLineF.Visible = false end
+					if wantCross then setCross(sp.X, sp.Y, col) else crossV.Visible = false; crossH.Visible = false end
+				else
+					snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
+				end
+			else
+				snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
+			end
+		end))
+	end
+
+	-- ── BOW AIM VIA shared.HeldViewCFrame (Snap on shot mode only) ──────────
+	local bowOrigHV, bowHVTarget = nil, nil
+	local bowHvDone = false
+	local function bowHeldView(cf)
+		local orig = bowOrigHV
+		local passthrough = function() return orig and orig(cf) or nil end
+		if not (saActive and Flags.sa_enabled and snapMode() and Flags.sa_bow) then
+			return passthrough()
+		end
+		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		local isBow = tool and (tool:GetAttribute("BowStyle") ~= nil
+			or tool.Name == "Hunting Bow" or tool.Name == "Compound Bow"
+			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe")
+		if not isBow then return passthrough() end
+		local tgt = _saTarget
+		if not (tgt and tgt.part and tgt.part.Parent) then return passthrough() end
+		local base = passthrough()
+		if typeof(base) ~= "CFrame" then base = cf end
+		local livePoint = tgt.part.Position
+		local aimPoint = livePoint
+		local dir, flight = solveArc(base.Position, livePoint, arrowSpeed or 175, arrowGravity or 18)
+		if not dir then return base end
+		local lead = tonumber(Flags.sa_bow_lead) or 1
+		if lead > 0 and flight and flight > 0 then
+			local plr = (tgt.model and Players:GetPlayerFromCharacter(tgt.model)) or nil
+			local vel = plr and sampleVelocity(plr) or Vector3.new(0, 0, 0)
+			if vel.Magnitude < 0.05 then
+				local root = tgt.model and (tgt.model:FindFirstChild("HumanoidRootPart") or tgt.model.PrimaryPart)
+				if root then vel = root.AssemblyLinearVelocity or vel end
+			end
+			if vel.Magnitude > 0.1 then
+				for _ = 1, 2 do
+					aimPoint = livePoint + Vector3.new(vel.X * flight * lead, 0, vel.Z * flight * lead)
+					local nd, nf = solveArc(base.Position, aimPoint, arrowSpeed or 175, arrowGravity or 18)
+					if not nd then break end
+					dir, flight = nd, nf
+				end
+			end
+		end
+		return CFrame.lookAt(base.Position, base.Position + dir)
+	end
+	local function installBowHeldView()
+		if bowHvDone then return true end
+		if type(hookfunction) ~= "function" or type(newcclosure) ~= "function" then return false end
+		local sh = nil
+		if getrenv then
+			local ok, env = pcall(getrenv)
+			if ok then sh = env and env.shared end
+		end
+		if not sh then sh = shared end
+		local cur = sh and sh.HeldViewCFrame
+		if type(cur) ~= "function" then return false end
+		local ok, orig = pcall(function() return hookfunction(cur, newcclosure(bowHeldView, "HanamiBowAim")) end)
+		if ok and type(orig) == "function" then
+			bowOrigHV, bowHVTarget, bowHvDone = orig, cur, true
+			return true
+		end
+		return false
+	end
+pcall(installBowHeldView)
+
+	-- ── firearms redirect hook (both modes share one __namecall hook) ────────
+	local hookInstalled = false
+	if type(hookmetamethod) == "function" and type(newcclosure) == "function"
+		and type(getnamecallmethod) == "function" then
+		local firingOwn = false
+		local pendingId = nil
+		local hasCheckcaller = type(checkcaller) == "function"
+		local old
+		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+			if firingOwn then return old(self, ...) end
+			local notOurs = not (hasCheckcaller and checkcaller())
+			if notOurs and saActive and Flags.sa_enabled then
+				local method = getnamecallmethod()
+				if method == "FireServer" then
+					if self == FIRE_REMOTE then
+						local a = { ... }
+						local tgt = _saTarget
+						if tgt and typeof(a[1]) == "Vector3" then
+							-- read live position so a stale scan can't miss
+							local aimPart = tgt.part
+							local livePoint = (aimPart and aimPart.Parent and aimPart.Position) or tgt.point
+							local claimId
+							if snapMode() then
+								-- OVX: the client's claim counter rides in a[4].id —
+								-- claims must quote THAT id; the seed (a[3]) is not one
+								local claim = a[4]
+								claimId = typeof(claim) == "table" and type(claim.id) == "number" and claim.id or nil
+								pendingId = claimId
+							else
+							-- vault: the seed is in a[3]; claims quote it directly
+							pendingId = a[3]
+							claimId = a[3]
+						end
+						a[2] = (livePoint - a[1]).Unit
+						local ret = old(self, unpack(a))
+						local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+						local speed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1e4
+						local travel = (livePoint - a[1]).Magnitude / math.max(speed, 1)
+						if claimId ~= nil then
+							-- a real bullet takes time to arrive; claiming on the same
+							-- frame is rejected past ~600m. Delay by travel time.
+							local claim, part, point = claimId, aimPart, livePoint
+							task.delay(travel, function()
+								firingOwn = true
+								pcall(function()
+									HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
+								end)
+								firingOwn = false
+							end)
+						end
+						return ret
+					end
+
+					-- Bow packets are never direction-rewritten: BowClient builds
+					-- packet + local arrow sim from shared.HeldViewCFrame (bent in
+					-- the HeldViewCFrame hook for Snap on shot mode), so rewriting
+					-- the packet would desync client/server sims and get rejected.
+					elseif self == HIT_REMOTE and not firingOwn then
+						local a = { ... }
+						if pendingId ~= nil and a[1] == pendingId then
+							pendingId = nil
+							return -- drop the game's duplicate hit; ours already went
+						end
+					end
+				end
+			end
+			return old(self, ...)
+		end))
+		hookInstalled = true
+	end
+	pcall(function()
+		if hookInstalled then return end
+		-- firearms remotes appear after first weapon load; retry binding on demand
+		trackConnection(RunService.Heartbeat:Connect(function()
+			if hookInstalled then return end
+			pcall(refreshRemotes)
+		end))
+	end)
+end)()
+
 -- ============ boot ============
 do -- auto-load the config starred in Settings (if any)
 	local auto = HanamiConfig.readAutoload()
