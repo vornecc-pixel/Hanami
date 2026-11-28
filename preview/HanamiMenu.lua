@@ -308,6 +308,23 @@ local function makeOvGradient(instance, rotation)
 	return grad
 end
 
+-- blood gradient: bright red -> blood -> near-black (logo + quote)
+local function makeBloodGradient(instance, rotation)
+	local grad = new("UIGradient", {
+		Parent = instance,
+		Rotation = rotation or 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 82, 82)),
+			ColorSequenceKeypoint.new(0.32, Color3.fromRGB(214, 36, 36)),
+			ColorSequenceKeypoint.new(0.68, Color3.fromRGB(122, 13, 13)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 3, 3)),
+		}),
+		Offset = Vector2.new(0, 0),
+	})
+	ovGradients[#ovGradients + 1] = grad
+	return grad
+end
+
 -- the logo: line-art OV-X — thin double rings + a stitched triple-line X
 local function makeLogo(parent, size, zindex)
 	size = size or 30
@@ -652,6 +669,7 @@ local outline = new("Frame", {
 	Size = UDim2.fromOffset(580, 640),
 	BackgroundColor3 = CHROME,
 	BorderSizePixel = 0,
+	Visible = true, -- explicit: the Insert toggle branches on this
 })
 do
 	local corner = new("UICorner")
@@ -914,13 +932,219 @@ function Hanami.Notify(title, text, duration)
 end
 
 
+-- ============ custom cursor (red claw) — spins slowly; click bursts ============
+local unloaded = false -- shared with the farewell overlay + this cursor gate
+local setMenuCursor, cancelCursorSpin
+do
+local cursor = new("Frame", {
+	Name = "OVXCursor",
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromOffset(-300, -300),
+	Size = UDim2.fromOffset(48, 48),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 60,
+})
+local cursorPulse = new("UIScale", { Parent = cursor, Scale = 1 })
+local cursorSpin = new("Frame", {
+	Name = "Spin",
+	Parent = cursor,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 60,
+})
+local halo = new("Frame", {
+	Parent = cursorSpin,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+	Size = UDim2.fromOffset(40, 40),
+	BackgroundColor3 = Color3.fromRGB(120, 12, 12),
+	BackgroundTransparency = 0.78,
+	BorderSizePixel = 0,
+	ZIndex = 60,
+})
+new("UICorner", { Parent = halo, CornerRadius = UDim.new(1, 0) })
+local orbit = new("Frame", {
+	Parent = cursorSpin,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+	Size = UDim2.fromOffset(44, 44),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 60,
+})
+new("UICorner", { Parent = orbit, CornerRadius = UDim.new(1, 0) })
+new("UIStroke", { Parent = orbit, Color = Color3.fromRGB(255, 96, 96), Thickness = 1, Transparency = 0.5 })
+-- three prongs: stadium shards carrying the blood gradient (vertical claw look)
+local function shard(w, len, rot, ox, oy)
+	local sh = new("Frame", {
+		Parent = cursorSpin,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, ox, 0.5, oy),
+		Size = UDim2.fromOffset(w, len),
+		Rotation = rot,
+		BackgroundColor3 = Color3.fromRGB(214, 44, 44),
+		BorderSizePixel = 0,
+		ZIndex = 61,
+	})
+	new("UICorner", { Parent = sh, CornerRadius = UDim.new(1, 0) })
+	makeBloodGradient(sh, 90)
+	new("UIStroke", { Parent = sh, Color = Color3.fromRGB(20, 2, 2), Thickness = 1, Transparency = 0.2 })
+	return sh
+end
+shard(9, 21, 0, 0, -6)
+shard(9, 17, -36, -10, 6)
+shard(9, 17, 36, 10, 6)
+local hub = new("Frame", {
+	Parent = cursorSpin,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 1),
+	Size = UDim2.fromOffset(6, 6),
+	BackgroundColor3 = Color3.fromRGB(255, 138, 138),
+	BorderSizePixel = 0,
+	ZIndex = 62,
+})
+new("UICorner", { Parent = hub, CornerRadius = UDim.new(1, 0) })
+-- slow engine-side spin (9s per revolution, cancelled on unload)
+local cursorSpinTween
+pcall(function()
+	cursorSpinTween = TweenService:Create(cursorSpin, TweenInfo.new(9, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), { Rotation = 360 })
+	cursorSpinTween:Play()
+end)
+-- MouseBehavior stays Default in every state (free mouse); the custom glyph
+-- shows only while the menu is open — otherwise the hardware cursor returns
+setMenuCursor = function(active)
+	pcall(function()
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	end)
+	pcall(function()
+		UserInputService.MouseIconEnabled = not active
+	end)
+	pcall(function()
+		local mouse = LocalPlayer:GetMouse()
+		if mouse then
+			mouse.Icon = ""
+		end
+	end)
+	if active and not unloaded then
+		cursor.Visible = true
+	else
+		cursor.Visible = false
+	end
+end
+-- track the hardware cursor each frame (a single property write)
+do
+	local cursorRun
+	pcall(function()
+		cursorRun = game:GetService("RunService")
+	end)
+	if cursorRun and cursorRun.Heartbeat then
+		trackConnection(cursorRun.Heartbeat:Connect(function()
+			if not cursor.Visible then
+				return
+			end
+			local ok, loc = pcall(function()
+				return UserInputService:GetMouseLocation()
+			end)
+			if ok and loc then
+				cursor.Position = UDim2.fromOffset(loc.X, loc.Y)
+			end
+		end))
+	end
+end
+-- click burst: expanding ring + shard sparks + a pop of the cursor itself
+local activeBursts = 0
+local function cursorBurst(x, y)
+	if activeBursts >= 36 then
+		return
+	end
+	activeBursts = activeBursts + 1
+	local ringF = new("Frame", {
+		Name = "OVXBurstRing",
+		Parent = screenGui,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(14, 14),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = 58,
+	})
+	new("UICorner", { Parent = ringF, CornerRadius = UDim.new(1, 0) })
+	local ringStroke = new("UIStroke", { Parent = ringF, Color = Color3.fromRGB(255, 110, 110), Thickness = 2 })
+	local ringScale = new("UIScale", { Parent = ringF, Scale = 0.6 })
+	tween(ringScale, { Scale = 3.2 }, 0.45, Enum.EasingStyle.Quad)
+	tween(ringStroke, { Transparency = 1 }, 0.45, Enum.EasingStyle.Quad)
+	local sparks = {}
+	for i = 1, 6 do
+		local rad = math.rad(i * 60 + math.random(-14, 14))
+		local dx, dy = math.sin(rad), -math.cos(rad)
+		local dist = 20 + math.random(0, 14)
+		local spark = new("Frame", {
+			Parent = screenGui,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(3, 11),
+			Rotation = math.deg(rad),
+			BackgroundColor3 = Color3.fromRGB(255, 118, 118),
+			BorderSizePixel = 0,
+			ZIndex = 58,
+		})
+		new("UICorner", { Parent = spark, CornerRadius = UDim.new(0.5, 0) })
+		sparks[#sparks + 1] = spark
+		tween(spark, { Position = UDim2.fromOffset(x + dx * dist, y + dy * dist), BackgroundTransparency = 1 }, 0.42, Enum.EasingStyle.Quad)
+	end
+	cursorPulse.Scale = 1.4
+	tween(cursorPulse, { Scale = 1 }, 0.22, Enum.EasingStyle.Back)
+	task.delay(0.55, function()
+		activeBursts = activeBursts - 1
+		pcall(function()
+			ringF:Destroy()
+		end)
+		for _, spark in ipairs(sparks) do
+			pcall(function()
+				spark:Destroy()
+			end)
+		end
+	end)
+end
+trackConnection(UserInputService.InputBegan:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+		return
+	end
+	if unloaded or not outline.Visible then
+		return
+	end
+	local ok, loc = pcall(function()
+		return UserInputService:GetMouseLocation()
+	end)
+	if not (ok and loc) then
+		return
+	end
+	cursorBurst(loc.X, loc.Y)
+end))
+cancelCursorSpin = function()
+	pcall(function()
+		if cursorSpinTween then
+			cursorSpinTween:Cancel()
+		end
+	end)
+end
+end
+
 -- ============ window visibility animation ============
 local function showWindow()
 	outline.Visible = true
+	setMenuCursor(true)
 	uiScaleAnim.Scale = 0.9
 	tween(uiScaleAnim, { Scale = 1 }, 0.28, Enum.EasingStyle.Back)
 end
 local function hideWindow()
+	setMenuCursor(false)
 	tween(uiScaleAnim, { Scale = 0.92 }, 0.15, Enum.EasingStyle.Quad)
 	task.delay(0.15, function()
 		outline.Visible = false
@@ -928,24 +1152,6 @@ local function hideWindow()
 end
 
 -- ============ unloaded overlay (red/black farewell: animated logo + the quote) ============
-local unloaded = false
-
--- blood gradient: bright red -> blood -> near-black (logo + quote)
-local function makeBloodGradient(instance, rotation)
-	local grad = new("UIGradient", {
-		Parent = instance,
-		Rotation = rotation or 90,
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 82, 82)),
-			ColorSequenceKeypoint.new(0.32, Color3.fromRGB(214, 36, 36)),
-			ColorSequenceKeypoint.new(0.68, Color3.fromRGB(122, 13, 13)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 3, 3)),
-		}),
-		Offset = Vector2.new(0, 0),
-	})
-	ovGradients[#ovGradients + 1] = grad
-	return grad
-end
 
 -- farewell logo: ringed OV-X mark over a red halo — rotating gradient ring,
 -- orbiting tick reticle, stitched X, hot core. All motion is engine-side.
@@ -1257,6 +1463,9 @@ local function showUnloaded()
 			end
 			if unloadedTickSpin then
 				unloadedTickSpin:Cancel()
+			end
+			if cancelCursorSpin then
+				cancelCursorSpin()
 			end
 		end)
 		lifecycle.alive = false -- stop ambient animation now
@@ -3063,6 +3272,7 @@ end)
 selectTab("Combat")
 refreshKeyUI()
 sweepPalette(screenGui, PaletteKit.base(), THEMES[Flags.theme] or THEMES.Gamesense)
+setMenuCursor(true)
 Hanami.Notify("OV-X", "menu loaded — press INS to hide", 4)
 
 return Hanami
