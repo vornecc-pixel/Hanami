@@ -2435,6 +2435,79 @@ local espLayer = new("Frame", {
 	ClipsDescendants = false, ZIndex = hudLayer0,
 })
 local ESP_POOL, LINE_POOL, ARROW_POOL = 48, 220, 32
+-- color utilities shared by the ESP rows, the wheel and the strips
+HanamiColor = (function()
+	local PRESETS = {
+		GREEN = Color3.fromRGB(118, 198, 120), LIME = Color3.fromRGB(176, 240, 96),
+		CYAN = Color3.fromRGB(96, 220, 230), WHITE = Color3.fromRGB(255, 255, 255),
+		RED = Color3.fromRGB(236, 74, 64), ORANGE = Color3.fromRGB(255, 158, 43),
+		PINK = Color3.fromRGB(255, 96, 160), YELLOW = Color3.fromRGB(240, 210, 70),
+	}
+	local function parse(value, fallback)
+		local key = tostring(value or "")
+		local preset = PRESETS[key]
+		if preset then
+			return preset
+		end
+		local r, g, b = key:match("^#(%x%x)(%x%x)(%x%x)$")
+		if r then
+			return Color3.fromRGB(tonumber(r, 16), tonumber(g, 16), tonumber(b, 16))
+		end
+		return fallback or Color3.fromRGB(118, 198, 120)
+	end
+	-- channel readers that tolerate both Roblox Color3 (.R 0-1) and the
+	-- 0-255 {r,g,b} shape the sandbox test mock uses
+	local function channels01(c)
+		if c.R ~= nil then
+			return c.R, c.G, c.B
+		end
+		return clamp((c.r or 0) / 255, 0, 1), clamp((c.g or 0) / 255, 0, 1), clamp((c.b or 0) / 255, 0, 1)
+	end
+	local function toHex(c)
+		local r, g, b = channels01(c)
+		return string.format("#%02X%02X%02X",
+			clamp(math.floor(r * 255 + 0.5), 0, 255),
+			clamp(math.floor(g * 255 + 0.5), 0, 255),
+			clamp(math.floor(b * 255 + 0.5), 0, 255))
+	end
+	local function fromHSV(h, s, v)
+		h = (h % 1) * 6
+		local i = math.floor(h)
+		local f = h - i
+		local p = v * (1 - s)
+		local q = v * (1 - f * s)
+		local t = v * (1 - (1 - f) * s)
+		local r, g, b
+		if i == 0 then r, g, b = v, t, p
+		elseif i == 1 then r, g, b = q, v, p
+		elseif i == 2 then r, g, b = p, v, t
+		elseif i == 3 then r, g, b = p, q, v
+		elseif i == 4 then r, g, b = t, p, v
+		else r, g, b = v, p, q end
+		return Color3.fromRGB(math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
+	end
+	local function toHSV(c)
+		local r, g, b = channels01(c)
+		local maxc = math.max(r, g, b)
+		local minc = math.min(r, g, b)
+		local d = maxc - minc
+		local h = 0
+		if d > 0 then
+			if maxc == r then
+				h = ((g - b) / d) % 6
+			elseif maxc == g then
+				h = (b - r) / d + 2
+			else
+				h = (r - g) / d + 4
+			end
+			h = h / 6
+		end
+		local s = maxc > 0 and (d / maxc) or 0
+		return h, s, maxc
+	end
+	return { PRESETS = PRESETS, parse = parse, toHex = toHex, fromHSV = fromHSV, toHSV = toHSV }
+end)()
+
 local VIS_COLORS = { GREEN = Color3.fromRGB(118, 198, 120), LIME = Color3.fromRGB(176, 240, 96), CYAN = Color3.fromRGB(96, 220, 230), WHITE = Color3.fromRGB(255, 255, 255) }
 local OCC_COLORS = { RED = Color3.fromRGB(236, 74, 64), ORANGE = Color3.fromRGB(255, 158, 43), PINK = Color3.fromRGB(255, 96, 160), YELLOW = Color3.fromRGB(240, 210, 70) }
 
@@ -2587,9 +2660,8 @@ local function chamFor(c)
 	return h
 end
 local function visColor(visible)
-	local src = visible and VIS_COLORS or OCC_COLORS
-	local key = tostring(visible and Flags.esp_visible_color or Flags.esp_occluded_color)
-	return src[key] or (visible and VIS_COLORS.GREEN or OCC_COLORS.RED)
+	local key = visible and Flags.esp_visible_color or Flags.esp_occluded_color
+	return HanamiColor.parse(key, visible and VIS_COLORS.GREEN or OCC_COLORS.RED)
 end
 local function losVisible(c, pos)
 	local cam = workspace.CurrentCamera
@@ -4912,6 +4984,90 @@ local function makeDropdown(parent, labelText, flagName, options)
 	return row
 end
 
+-- color row: label left, white→color shade strip, swatch button, hex readout;
+-- clicking the swatch opens the embedded color wheel
+HanamiColorRow = (function()
+local function makeColorRow(parent, labelText, flagName)
+	local row = baseRow(parent, 24)
+
+	new("TextLabel", {
+		Parent = row,
+		Size = UDim2.new(1, -156, 1, 0),
+		BackgroundTransparency = 1,
+		Text = labelText,
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+
+	local strip = new("Frame", {
+		Parent = row,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -92, 0.5, 0),
+		Size = UDim2.fromOffset(52, 6),
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+		BorderSizePixel = 0,
+	})
+	local stripGradient = new("UIGradient", {
+		Parent = strip,
+		Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(118, 198, 120)),
+	})
+
+	local swatch = new("TextButton", {
+		Parent = row,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -54, 0.5, 0),
+		Size = UDim2.fromOffset(30, 16),
+		BackgroundColor3 = Color3.fromRGB(118, 198, 120),
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+	})
+	new("UIStroke", { Parent = swatch, Color = Color3.fromRGB(0, 0, 0), Thickness = 1 })
+
+	local hexLabel = new("TextLabel", {
+		Parent = row,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(46, 14),
+		BackgroundTransparency = 1,
+		Text = "#76C678",
+		TextColor3 = TEXT_DIM,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 10,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	})
+
+	local function paint()
+		local c = HanamiColor.parse(Flags[flagName], Color3.fromRGB(118, 198, 120))
+		swatch.BackgroundColor3 = c
+		stripGradient.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), c)
+		hexLabel.Text = HanamiColor.toHex(c)
+	end
+	syncs[#syncs + 1] = paint
+	paint()
+
+	swatch.MouseButton1Click:Connect(function()
+		if HanamiColorWheel and HanamiColorWheel.open then
+			HanamiColorWheel.open({
+				title = labelText:upper(),
+				flag = flagName,
+				fallback = Color3.fromRGB(118, 198, 120),
+			})
+		end
+	end)
+	swatch.MouseEnter:Connect(function() tween(swatch, { BackgroundTransparency = 0 }, 0.1) end)
+	swatch.MouseLeave:Connect(function() end)
+
+	HanamiUI.attachTooltip(row, HanamiUI.TIPS[flagName])
+	HanamiUI.menuIndex[#HanamiUI.menuIndex + 1] = { tab = HanamiUI.BUILD_TAB, section = HanamiUI.BUILD_SECTION, label = labelText, flag = flagName, row = row }
+	return row
+end
+return makeColorRow
+end)()
+
 -- plain info text row (dim)
 local function makeLabel(parent, text)
 	local row = baseRow(parent, 0)
@@ -5156,13 +5312,86 @@ do
 	makeToggle(s3, "View angle", "esp_view_angle")
 	makeToggle(s3, "Offscreen arrows", "esp_offscreen_arrows")
 
+	local s6 = makeSection(colL, "Presets")
+	do
+		local presetRow = new("Frame", {
+			Parent = s6,
+			Size = UDim2.new(1, 0, 0, 24),
+			BackgroundTransparency = 1,
+			LayoutOrder = nextRow(),
+		})
+		local presetDefs = {
+			{ name = "Subtle", values = { esp_boxes = true, esp_box_type = "Corner", esp_healthbar = false, esp_names = true, esp_distance = true, esp_tracers = false, esp_chams = false, esp_chams_occluded = true, esp_skeleton = false, esp_view_angle = false, esp_offscreen_arrows = false, esp_range = 5000 } },
+			{ name = "Loud", values = { esp_boxes = true, esp_box_type = "Full", esp_healthbar = true, esp_names = true, esp_distance = true, esp_tracers = true, esp_chams = true, esp_chams_occluded = true, esp_skeleton = true, esp_view_angle = true, esp_offscreen_arrows = true, esp_range = 6500 } },
+			{ name = "Full", values = { esp_boxes = true, esp_box_type = "Filled", esp_healthbar = true, esp_names = true, esp_distance = true, esp_tracers = true, esp_chams = true, esp_chams_occluded = true, esp_skeleton = true, esp_view_angle = true, esp_offscreen_arrows = true, esp_range = 8000 } },
+		}
+		for i, def in ipairs(presetDefs) do
+			local btn = new("TextButton", {
+				Parent = presetRow,
+				Position = UDim2.new((i - 1) / 3, i * 2 - 4, 0, 0),
+				Size = UDim2.new(1 / 3, -5, 1, 0),
+				BackgroundColor3 = BTN_FACE,
+				BorderSizePixel = 0,
+				Text = def.name,
+				TextColor3 = BTN_TEXT,
+				TextStrokeTransparency = 0.55,
+				FontFace = pfont(Enum.FontWeight.Bold),
+				TextSize = 12,
+				AutoButtonColor = false,
+			})
+			new("UIStroke", { Parent = btn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+			btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = BTN_FACE_HOVER }, 0.12) end)
+			btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = BTN_FACE }, 0.12) end)
+			btn.MouseButton1Click:Connect(function()
+				for flag, value in pairs(def.values) do
+					setFlag(flag, value)
+				end
+				pcall(function()
+					Hanami.Notify("ESP", "Applied the '" .. def.name .. "' preset.", 1.6)
+				end)
+			end)
+		end
+		HanamiUI.menuIndex[#HanamiUI.menuIndex + 1] = { tab = HanamiUI.BUILD_TAB, section = "Presets", label = "Preset: Subtle", flag = nil, row = presetRow }
+		HanamiUI.attachTooltip(presetRow, "Subtle: corner boxes, names and distance. Loud: everything on, full boxes. Full: everything on, filled boxes, max range.")
+	end
+	makeLabel(s6, "Apply a whole ESP setup in one click. Colors stay as you set them.")
+
 	local s2 = makeSection(colR, "Render")
 	makeToggle(s2, "Distance", "esp_distance")
 	makeToggle(s2, "Tracers", "esp_tracers")
 	makeToggle(s2, "Chams", "esp_chams")
 	makeToggle(s2, "Chams occluded", "esp_chams_occluded")
-	makeDropdown(s2, "Visible color", "esp_visible_color", { "GREEN", "LIME", "CYAN", "WHITE" })
-	makeDropdown(s2, "Occluded color", "esp_occluded_color", { "RED", "ORANGE", "PINK", "YELLOW" })
+	HanamiColorRow(s2, "Visible color", "esp_visible_color")
+	HanamiColorRow(s2, "Occluded color", "esp_occluded_color")
+	do -- combined visible→occluded gradient strip (live)
+		local stripRow = baseRow(s2, 16)
+		local stripLabel = new("TextLabel", {
+			Parent = stripRow,
+			Size = UDim2.new(1, -12, 1, 0),
+			BackgroundTransparency = 1,
+			Text = "VISIBLE → OCCLUDED",
+			TextColor3 = TEXT_FAINT,
+			FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 8,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		})
+		local strip = new("Frame", {
+			Parent = stripRow,
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new(0, 0, 1, 0),
+			Size = UDim2.new(1, 0, 0, 5),
+			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+			BorderSizePixel = 0,
+		})
+		local stripGradient = new("UIGradient", {
+			Parent = strip,
+			Color = ColorSequence.new(Color3.fromRGB(118, 198, 120), Color3.fromRGB(236, 74, 64)),
+		})
+		syncs[#syncs + 1] = function()
+			stripGradient.Color = ColorSequence.new(visColor(true), visColor(false))
+		end
+	end
 
 	local s4 = makeSection(colR, "Ranges")
 	makeSlider(s4, "ESP range", "esp_range", 200, 8000, 250, "m")
@@ -6751,6 +6980,361 @@ do
 		end
 	end))
 end
+
+-- ============ color wheel (embedded HSV picker) ============
+HanamiColorWheel = (function()
+	local open = false
+	local flagName = nil
+	local origHex = "#76C678"
+	local H, S, V = 0.35, 0.45, 0.78
+	local dragging = nil -- "sv" | "hue"
+	local paint, applyLive -- forward declarations (assigned below)
+
+	local dim = new("Frame", {
+		Name = "ColorWheelDim",
+		Parent = screenGui,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.45,
+		BorderSizePixel = 0,
+		Visible = false,
+		Active = true,
+		ZIndex = 95,
+	})
+	local panel = new("Frame", {
+		Name = "ColorWheelPanel",
+		Parent = screenGui,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.44, 0),
+		Size = UDim2.fromOffset(244, 342),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 96,
+	})
+	new("Frame", {
+		Parent = panel,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BackgroundColor3 = BODY,
+		BorderSizePixel = 0,
+		ZIndex = 96,
+	})
+	local title = new("TextLabel", {
+		Parent = panel,
+		Position = UDim2.fromOffset(12, 8),
+		Size = UDim2.new(1, -24, 0, 14),
+		BackgroundTransparency = 1,
+		Text = "COLOR",
+		TextColor3 = TEXT_FAINT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 10,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 97,
+	})
+
+	-- SV pad: base hue -> white-to-hue horizontal -> value darkening vertical
+	local PAD_X, PAD_Y, PAD_W, PAD_H = 20, 30, 204, 150
+	local pad = new("Frame", {
+		Parent = panel,
+		Position = UDim2.fromOffset(PAD_X, PAD_Y),
+		Size = UDim2.fromOffset(PAD_W, PAD_H),
+		BackgroundColor3 = HanamiColor.fromHSV(0.35, 1, 1),
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 97,
+		ClipsDescendants = true,
+	})
+	local padWhite = new("Frame", {
+		Parent = pad,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+		BorderSizePixel = 0,
+		ZIndex = 97,
+	})
+	local padWhiteGradient = new("UIGradient", { Parent = padWhite, Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), HanamiColor.fromHSV(0.35, 1, 1)) })
+	local padValue = new("Frame", {
+		Parent = pad,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+		BorderSizePixel = 0,
+		ZIndex = 98,
+	})
+	new("UIGradient", {
+		Parent = padValue,
+		Rotation = 90,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+	})
+	local svThumb = new("Frame", {
+		Parent = pad,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(13, 13),
+		BackgroundColor3 = Color3.fromRGB(118, 198, 120),
+		BorderSizePixel = 0,
+		ZIndex = 99,
+	})
+	new("UICorner", { Parent = svThumb, CornerRadius = UDim.new(1, 0) })
+	new("UIStroke", { Parent = svThumb, Color = Color3.fromRGB(0, 0, 0), Thickness = 1.5 })
+	new("UIStroke", { Parent = svThumb, Color = Color3.fromRGB(255, 255, 255), Thickness = 0.75 })
+
+	-- hue bar
+	local HUE_Y, HUE_H = 190, 14
+	local hueBar = new("Frame", {
+		Parent = panel,
+		Position = UDim2.fromOffset(PAD_X, HUE_Y),
+		Size = UDim2.fromOffset(PAD_W, HUE_H),
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 97,
+	})
+	new("UIGradient", {
+		Parent = hueBar,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
+			ColorSequenceKeypoint.new(0.1667, Color3.fromRGB(255, 255, 0)),
+			ColorSequenceKeypoint.new(0.3333, Color3.fromRGB(0, 255, 0)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
+			ColorSequenceKeypoint.new(0.6667, Color3.fromRGB(0, 0, 255)),
+			ColorSequenceKeypoint.new(0.8333, Color3.fromRGB(255, 0, 255)),
+			ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0)),
+		}),
+	})
+	local hueThumb = new("Frame", {
+		Parent = hueBar,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.35, 0, 0.5, 0),
+		Size = UDim2.fromOffset(7, 20),
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+		BorderSizePixel = 0,
+		ZIndex = 99,
+	})
+	new("UICorner", { Parent = hueThumb, CornerRadius = UDim.new(0, 2) })
+	new("UIStroke", { Parent = hueThumb, Color = Color3.fromRGB(0, 0, 0), Thickness = 1 })
+
+	-- preset chips (the ESP palette + two extras)
+	local CHIP_Y = 214
+	local chipColors = {
+		Color3.fromRGB(118, 198, 120), Color3.fromRGB(176, 240, 96),
+		Color3.fromRGB(96, 220, 230), Color3.fromRGB(255, 255, 255),
+		Color3.fromRGB(236, 74, 64), Color3.fromRGB(255, 158, 43),
+		Color3.fromRGB(255, 96, 160), Color3.fromRGB(240, 210, 70),
+		Color3.fromRGB(255, 214, 64), Color3.fromRGB(178, 178, 178),
+	}
+	local chipButtons = {}
+	for i, c in ipairs(chipColors) do
+		local chip = new("TextButton", {
+			Parent = panel,
+			Position = UDim2.fromOffset(PAD_X + (i - 1) * 21, CHIP_Y),
+			Size = UDim2.fromOffset(16, 16),
+			BackgroundColor3 = c,
+			BorderSizePixel = 0,
+			Text = "",
+			AutoButtonColor = false,
+			ZIndex = 97,
+		})
+		new("UICorner", { Parent = chip, CornerRadius = UDim.new(0, 3) })
+		new("UIStroke", { Parent = chip, Color = Color3.fromRGB(0, 0, 0), Thickness = 1 })
+		local captured = c
+		chip.MouseButton1Click:Connect(function()
+			H, S, V = HanamiColor.toHSV(captured)
+			paint()
+			applyLive()
+		end)
+		chipButtons[i] = chip
+	end
+
+	-- preview row: before -> after + hex readout
+	local PREVIEW_Y = 240
+	local oldSwatch = new("Frame", {
+		Parent = panel,
+		Position = UDim2.fromOffset(PAD_X, PREVIEW_Y),
+		Size = UDim2.fromOffset(52, 24),
+		BackgroundColor3 = Color3.fromRGB(118, 198, 120),
+		BorderSizePixel = 0,
+		ZIndex = 97,
+	})
+	new("UIStroke", { Parent = oldSwatch, Color = Color3.fromRGB(0, 0, 0), Thickness = 1 })
+	new("TextLabel", {
+		Parent = panel,
+		Position = UDim2.fromOffset(PAD_X + 58, PREVIEW_Y),
+		Size = UDim2.fromOffset(18, 24),
+		BackgroundTransparency = 1,
+		Text = "→",
+		TextColor3 = TEXT_DIM,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 14,
+		ZIndex = 97,
+	})
+	local newSwatch = new("Frame", {
+		Parent = panel,
+		Position = UDim2.fromOffset(PAD_X + 80, PREVIEW_Y),
+		Size = UDim2.fromOffset(52, 24),
+		BackgroundColor3 = Color3.fromRGB(118, 198, 120),
+		BorderSizePixel = 0,
+		ZIndex = 97,
+	})
+	new("UIStroke", { Parent = newSwatch, Color = Color3.fromRGB(0, 0, 0), Thickness = 1 })
+	local hexLabel = new("TextLabel", {
+		Parent = panel,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -PAD_X, 0, PREVIEW_Y + 2),
+		Size = UDim2.fromOffset(66, 20),
+		BackgroundTransparency = 1,
+		Text = "#76C678",
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		ZIndex = 97,
+	})
+
+	local BTN_Y = 296
+	local cancelBtn = new("TextButton", {
+		Parent = panel,
+		Position = UDim2.fromOffset(PAD_X, BTN_Y),
+		Size = UDim2.fromOffset(96, 26),
+		BackgroundColor3 = BTN_FACE,
+		BorderSizePixel = 0,
+		Text = "Cancel",
+		TextColor3 = BTN_TEXT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 12,
+		AutoButtonColor = false,
+		ZIndex = 97,
+	})
+	local applyBtn = new("TextButton", {
+		Parent = panel,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -PAD_X, 0, BTN_Y),
+		Size = UDim2.fromOffset(96, 26),
+		BackgroundColor3 = BTN_FACE,
+		BorderSizePixel = 0,
+		Text = "Apply",
+		TextColor3 = BTN_TEXT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 12,
+		AutoButtonColor = false,
+		ZIndex = 97,
+	})
+	for _, b in ipairs({ cancelBtn, applyBtn }) do
+		new("UIStroke", { Parent = b, Color = Color3.fromRGB(0, 0, 0), Thickness = 1 })
+		b.MouseEnter:Connect(function() tween(b, { BackgroundColor3 = BTN_FACE_HOVER }, 0.1) end)
+		b.MouseLeave:Connect(function() tween(b, { BackgroundColor3 = BTN_FACE }, 0.1) end)
+	end
+
+	paint = function()
+		local hueColor = HanamiColor.fromHSV(H, 1, 1)
+		pad.BackgroundColor3 = hueColor
+		padWhiteGradient.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), hueColor)
+		local c = HanamiColor.fromHSV(H, S, V)
+		svThumb.Position = UDim2.fromOffset(7 + S * (PAD_W - 14), 7 + (1 - V) * (PAD_H - 14))
+		svThumb.BackgroundColor3 = c
+		hueThumb.Position = UDim2.new(H, 0, 0.5, 0)
+		newSwatch.BackgroundColor3 = c
+		hexLabel.Text = HanamiColor.toHex(c)
+	end
+
+	applyLive = function()
+		if not flagName then
+			return
+		end
+		setFlag(flagName, HanamiColor.toHex(HanamiColor.fromHSV(H, S, V)), true)
+	end
+
+	local function closeWheel()
+		open = false
+		dim.Visible = false
+		panel.Visible = false
+		dragging = nil
+	end
+
+	local function setSvFromInput(input)
+		pcall(function()
+			local absPos = pad.AbsolutePosition
+			local absSize = pad.AbsoluteSize
+			S = clamp((input.Position.X - absPos.X) / absSize.X, 0, 1)
+			V = clamp(1 - (input.Position.Y - absPos.Y) / absSize.Y, 0, 1)
+		end)
+		paint()
+		applyLive()
+	end
+	local function setHueFromInput(input)
+		pcall(function()
+			local absPos = hueBar.AbsolutePosition
+			local absSize = hueBar.AbsoluteSize
+			H = clamp((input.Position.X - absPos.X) / absSize.X, 0, 1)
+		end)
+		paint()
+		applyLive()
+	end
+
+	pad.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = "sv"
+			setSvFromInput(input)
+		end
+	end)
+	hueBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = "hue"
+			setHueFromInput(input)
+		end
+	end)
+	trackConnection(UserInputService.InputChanged:Connect(function(input)
+		if not dragging then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		if dragging == "sv" then
+			setSvFromInput(input)
+		else
+			setHueFromInput(input)
+		end
+	end))
+	trackConnection(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = nil
+		end
+	end))
+
+	dim.InputBegan:Connect(function()
+		closeWheel() -- click-outside keeps the current pick
+	end)
+	cancelBtn.MouseButton1Click:Connect(function()
+		if flagName then
+			setFlag(flagName, origHex, true)
+		end
+		closeWheel()
+	end)
+	applyBtn.MouseButton1Click:Connect(function()
+		closeWheel()
+		pcall(function()
+			Hanami.Notify("Colors", "Saved to your active flags — remember to save a config.", 2)
+		end)
+	end)
+
+	local function openWheel(opts)
+		opts = opts or {}
+		flagName = opts.flag
+		local startColor = HanamiColor.parse(flagName and Flags[flagName] or nil, opts.fallback or Color3.fromRGB(118, 198, 120))
+		origHex = HanamiColor.toHex(startColor)
+		oldSwatch.BackgroundColor3 = startColor
+		H, S, V = HanamiColor.toHSV(startColor)
+		title.Text = string.upper(tostring(opts.title or "COLOR"))
+		open = true
+		dim.Visible = true
+		panel.Visible = true
+		paint()
+	end
+
+	return { open = openWheel }
+end)()
 
 -- ============ command palette (Ctrl+K / Ctrl+F) ============
 HanamiPalette = (function()
