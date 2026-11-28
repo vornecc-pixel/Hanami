@@ -1316,6 +1316,113 @@ pcall(function()
 	breatheTween = TweenService:Create(cursorBreathe, TweenInfo.new(1.9, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Scale = 1.07 })
 	breatheTween:Play()
 end)
+-- sprite fetch watchdog — Roblox silently refuses images the experience can't
+-- fetch (asset privacy / blocked / still processing). The menu hides the OS
+-- cursor, so a failed asset used to mean NO cursor at all. Fallback chain:
+-- direct asset id → rbxthumb:// thumbnail service (renders any asset kind as
+-- an image) → a procedural violet glyph built from primitives.
+local function fetchStatus(imageObj)
+	-- "ok" | "fail" | "unknown" (load pipeline unavailable — leave the glyph alone)
+	local status, done = "unknown", false
+	local ok = pcall(function()
+		local ContentProvider = game:GetService("ContentProvider")
+		ContentProvider:PreloadAsync({ imageObj }, function(_, fetchStatusEnum)
+			local successEnum = Enum.AssetFetchStatus and Enum.AssetFetchStatus.Success
+			status = (successEnum and fetchStatusEnum == successEnum) and "ok" or "fail"
+			done = true
+		end)
+	end)
+	if not ok then
+		return "unknown"
+	end
+	local t0 = os.clock()
+	while not done and os.clock() - t0 < 6 do
+		task.wait(0.1)
+	end
+	if not done then
+		status = "fail" -- asset never resolved; treat as failed
+	end
+	return status
+end
+local fallbackBuilt = false
+local function buildProceduralGlyph()
+	if fallbackBuilt then return end
+	fallbackBuilt = true
+	pcall(function()
+		cursorImage.Image = ""
+		cursorImage.Visible = false
+		local fb = new("Frame", {
+			Name = "FallbackGlyph",
+			Parent = cursor,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 0),
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = 60,
+		})
+		local ring = new("Frame", {
+			Name = "Ring",
+			Parent = fb,
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = 60,
+		})
+		new("UICorner", { Parent = ring, CornerRadius = UDim.new(1, 0) })
+		new("UIStroke", { Parent = ring, Color = Color3.fromRGB(147, 61, 226), Thickness = 2 })
+		local function stitch(angle)
+			local bar = new("Frame", {
+				Name = "Stitch",
+				Parent = fb,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.new(0.5, 0, 0.5, 0),
+				Size = UDim2.fromScale(0.68, 0.11),
+				Rotation = angle,
+				BackgroundColor3 = Color3.fromRGB(186, 104, 255),
+				BorderSizePixel = 0,
+				ZIndex = 60,
+			})
+			new("UICorner", { Parent = bar, CornerRadius = UDim.new(0.5, 0) })
+		end
+		stitch(45)
+		stitch(-45)
+		new("Frame", {
+			Name = "Core",
+			Parent = fb,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 0),
+			Size = UDim2.fromOffset(10, 10),
+			BackgroundColor3 = Color3.fromRGB(240, 240, 255),
+			BorderSizePixel = 0,
+			ZIndex = 60,
+		})
+	end)
+end
+task.spawn(function()
+	-- tier 1: the direct asset id. If it fetches, do nothing at all.
+	if fetchStatus(cursorImage) ~= "fail" then
+		return
+	end
+	if unloaded then return end
+	-- tier 2: thumbnail service renders any asset kind (incl. decals still
+	-- processing as raw images) as an image
+	pcall(function()
+		cursorImage.Image = "rbxthumb://type=Asset&id=11768101227&w=150&h=150"
+	end)
+	if fetchStatus(cursorImage) == "ok" then
+		pcall(function()
+			Hanami.Notify("Cursor", "Gengar sprite loaded via thumbnail service", 3)
+		end)
+		return
+	end
+	if unloaded then return end
+	-- tier 3: built-in glyph — the user is never left with no cursor at all
+	buildProceduralGlyph()
+	pcall(function()
+		Hanami.Notify("Cursor", "Gengar sprite (11768101227) couldn't be fetched — using built-in glyph", 5)
+	end)
+end)
 -- menu open: mouse is free (Default) + custom glyph.
 -- menu hidden/unloaded: mouse is LOCKED again (LockCenter) — the game takes
 -- over the camera like it always should
