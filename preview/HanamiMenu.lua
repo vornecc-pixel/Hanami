@@ -103,6 +103,7 @@ local ICON_WORLD = "rbxassetid://15453335745"
 local ICON_MISC = "rbxassetid://18240049800"
 local ICON_SETTINGS = "rbxassetid://15453349637"
 local ICON_PLAYERS = "rbxassetid://15453359751"
+local ICON_ARSENAL = "rbxassetid://18657040454" -- gun glyph (same asset the weapon selector uses)
 
 -- weapon dropdown icons (from the source's ImageDropdown)
 local WEAPON_ICONS = {
@@ -491,6 +492,29 @@ local DEFAULTS = {
 	sa_bow = false,           -- bow & lead arc — Snap on shot mode only
 	sa_bow_lead = 1,
 	sa_max_dist = 0,
+	-- Triggerbot (OVX port; reuses the silent-aim lock/FOV)
+	tb_enabled = false,
+	tb_npc = true,
+	tb_visible = true,
+	tb_skip_holding = true,
+	-- Arsenal: viewmodel chams (Sci-Fi materials, hands/gun independent)
+	vm_hand_chams = false,
+	vm_gun_chams = false,
+	vm_hand_material = "ForceField",
+	vm_gun_material = "Neon",
+	vm_hand_color = "#00F0FF",
+	vm_gun_color = "#FF0080",
+	-- Arsenal: bullet tracers (from the muzzle to the impact)
+	tracer_enabled = false,
+	tracer_color = "#00FFFF",
+	tracer_width = 0.07,
+	tracer_lifetime = 0.35,
+	-- Arsenal: skin changer (17 guns × 12 skins, visual only)
+	skins_unlock = true,
+	skins_gun = "Assault Rifle",
+	skins_skin = "Default / None (Default)",
+	-- Armor overlay (hides facemask/hood blackout screens)
+	noarmor_enabled = false,
 	ka_enabled = false,
 	ka_team_check = true,
 	ka_npc = true,
@@ -4708,6 +4732,24 @@ UI.TIPS = {
 	sa_snapline = "Draws a line from your crosshair to the locked target — green when clear, red when covered.",
 	sa_cross = "Draws a small cross on the locked target — green when clear, red when covered.",
 	sa_max_dist = "Maximum lock distance in meters. 0 = unlimited.",
+	tb_enabled = "Triggerbot: fires when the silent-aim lock sits inside your FOV and is visible. Uses the gun's RPM attribute (or Rapid Fire RPM when that's on).",
+	tb_npc = "Triggerbot also fires on Sleepers, Scientists, Animals and range dummies.",
+	tb_visible = "Hold fire while the snapline is red (covered). Turn off to ignore cover.",
+	tb_skip_holding = "Don't fire while your real left mouse button is held down.",
+	vm_hand_chams = "Applies the Sci-Fi material to your first-person hand viewmodel.",
+	vm_gun_chams = "Applies the Sci-Fi material to your gun viewmodel (and your held tool in third person).",
+	vm_hand_material = "Sci-Fi material for your hands (17 materials, e.g. ForceField = animated energy shield).",
+	vm_gun_material = "Sci-Fi material for your gun (17 materials, e.g. Neon = radiant plasma).",
+	vm_hand_color = "Tint color for your hands.",
+	vm_gun_color = "Tint color for your gun.",
+	tracer_enabled = "Draws a neon tracer from your muzzle to where the bullet actually lands (uses the post-silent-aim direction).",
+	tracer_color = "Tracer color.",
+	tracer_width = "Tracer thickness in studs.",
+	tracer_lifetime = "How long the tracer fades out, in seconds.",
+	skins_unlock = "Visual unlock: every skin appears owned in craft/shop menus and in the local ownership cache. Local only — nothing is purchased or sent anywhere.",
+	skins_gun = "Which weapon to skin. Each gun keeps its own pick.",
+	skins_skin = "Skin for the selected weapon. Applied live to your viewmodel, held tool and backpack.",
+	noarmor_enabled = "Hides facemask / hood blackout screens and first-person armor meshes (client-side cosmetic).",
 	ka_team_check = "Skips teammates (attribute relation: TeamId/TeamMates/ClanId, falling back to Team).",
 	ka_npc = "Also strikes Scientists, Sleepers, Animals and GunRange dummies.",
 	ka_range = "Maximum strike range in studs, additionally capped by the tool's own Reach attribute.",
@@ -5708,6 +5750,13 @@ do
 	makeSlider(aimbot, "Max distance", "sa_max_dist", 0, 5000, 10, "m")
 	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Firearms redirect Fire/Hit remotes; bows bend shared.HeldViewCFrame.")
 
+	local triggerbot = makeSection(colL, "Triggerbot")
+	makeToggle(triggerbot, "Enabled", "tb_enabled")
+	makeToggle(triggerbot, "Target NPCs", "tb_npc")
+	makeToggle(triggerbot, "Visible only (snapline)", "tb_visible")
+	makeToggle(triggerbot, "Skip while holding M1", "tb_skip_holding")
+	makeLabel(triggerbot, "Fires on its own when the Silent Aim lock (or an in-FOV target) is visible — reuses Silent Aim's FOV, so the green snapline means \"it will fire\". Cadence follows the gun's RPM, or Rapid Fire RPM.")
+
 	local HS_NAMES = { "Amongus", "Ara", "Cod", "Coin", "Csgo", "Fatality", "Gamesense", "Landing",
 		"Neverlose", "Noname", "Parry", "Rifk7", "Rust", "Snap", "Uwu" }
 	local function hsSection(id, label)
@@ -5759,11 +5808,22 @@ do
 
 end
 
-;(function() -- Bow & lead arc: Snap on shot only
+;(function() -- Silent Aim mode switching: bow gating + live reset & announce
+	local modeNotifyAt = os.clock()
 	Hanami.OnFlag("sa_mode", function(v)
+		-- drop any stale lock/overlay immediately — the next frame re-scans
+		pcall(function() if Hanami._saModeReset then Hanami._saModeReset() end end)
 		if tostring(v) == "Silent aim" then
 			if Flags.sa_bow then setFlag("sa_bow", false, true) end
 			if Flags.traj_arc then setFlag("traj_arc", false, true) end
+		end
+		-- perceptible switch: toast which claim mechanism is active (silent at boot)
+		if os.clock() - modeNotifyAt > 2 then
+			local snap = tostring(v) == "Snap on shot"
+			pcall(function()
+				Hanami.Notify("Silent Aim", snap and "Snap on shot (OVX: claim quoted from a[4].id)"
+					or "Silent aim (vault: claim seeded from a[3])", 2.2)
+			end)
 		end
 	end)
 	Hanami.OnFlag("sa_bow", function(v)
@@ -5779,6 +5839,97 @@ end
 		end
 	end)
 end)()
+
+-- ============ ARSENAL DATA (file-scope globals — shared by the Arsenal tab UI
+-- and the viewmodel/skin/tracer modules below; zero local cost) ============
+ARSENAL_GUNS = {
+	"Assault Rifle", "Semi-Automatic Rifle", "Bolt Action Rifle", "MP5A4", "Handmade SMG",
+	"HMLMG", "Pump Shotgun", "Double Barrel Shotgun", "Semi-Automatic Pistol", "Revolver",
+	"Python Revolver", "Boomhandle", "Crossbow", "Nailgun", "Rocket Launcher", "Thompson", "SKS",
+}
+-- display label (dropdown option, includes rarity) -> skin id + badge color
+ARSENAL_SKIN_LOOKUP = {
+	["Default / None (Default)"] = { id = "Default", rarity = "Default", badge = "#787D87" },
+	["Steel Gray (Common)"] = { id = "SteelGray", rarity = "Common", badge = "#8C919B" },
+	["Forest Green (Common)"] = { id = "ForestGreen", rarity = "Common", badge = "#508C55" },
+	["Tarnished Brass (Common)"] = { id = "TarnishedBrass", rarity = "Common", badge = "#B48C46" },
+	["Bone White (Uncommon)"] = { id = "BoneWhite", rarity = "Uncommon", badge = "#5ABE6E" },
+	["Black Metal (Uncommon)"] = { id = "BlackMetal", rarity = "Uncommon", badge = "#64B478" },
+	["Banana (Rare)"] = { id = "Banana", rarity = "Rare", badge = "#3C96FF" },
+	["Winter Hunter (Rare)"] = { id = "WinterHunter", rarity = "Rare", badge = "#50A0FF" },
+	["DEGRADE Red (Rare)"] = { id = "DegradeRed", rarity = "Rare", badge = "#E63C46" },
+	["Crystal Heart (Epic)"] = { id = "CrystalHeart", rarity = "Epic", badge = "#BE50E1" },
+	["Deck the Halls (Epic)"] = { id = "DeckTheHalls", rarity = "Epic", badge = "#C846EB" },
+	["Forgefire (Legendary)"] = { id = "Tempered", rarity = "Legendary", badge = "#FFAA1E" },
+}
+ARSENAL_SKIN_OPTIONS = {
+	"Default / None (Default)", "Steel Gray (Common)", "Forest Green (Common)", "Tarnished Brass (Common)",
+	"Bone White (Uncommon)", "Black Metal (Uncommon)", "Banana (Rare)", "Winter Hunter (Rare)",
+	"DEGRADE Red (Rare)", "Crystal Heart (Epic)", "Deck the Halls (Epic)", "Forgefire (Legendary)",
+}
+ARSENAL_SKIN_IDS = {
+	"SteelGray", "ForestGreen", "TarnishedBrass", "BoneWhite", "BlackMetal",
+	"Banana", "WinterHunter", "DegradeRed", "CrystalHeart", "DeckTheHalls", "Tempered",
+}
+ARSENAL_MATERIALS = {
+	"ForceField", "Neon", "Glass", "Glacier", "Foil", "DiamondPlate", "CorrodedMetal",
+	"Metal", "CrackedLava", "Ice", "Basalt", "Slate", "Granite", "Pebble",
+	"SmoothPlastic", "Marble", "Cobblestone",
+}
+HANAMI_SKIN_CFG = HANAMI_SKIN_CFG or {} -- [gun name] = skin label (session only)
+
+-- ---- Arsenal ----
+do
+	HanamiUI.BUILD_TAB = "Arsenal"
+	local page = makePage("Arsenal")
+	local colL, colR = twoColumns(page)
+
+	local skins = makeSection(colL, "Skin Changer")
+	makeToggle(skins, "Visual skin unlock", "skins_unlock")
+	makeDropdown(skins, "Weapon", "skins_gun", ARSENAL_GUNS)
+	makeDropdown(skins, "Skin", "skins_skin", ARSENAL_SKIN_OPTIONS)
+	makeButton(skins, "Apply skin to all guns", function()
+		local chosen = tostring(Flags.skins_skin or "Default / None (Default)")
+		for _, g in ipairs(ARSENAL_GUNS) do
+			HANAMI_SKIN_CFG[g] = chosen
+		end
+		pcall(function() if Hanami.RefreshLiveSkins then Hanami.RefreshLiveSkins() end end)
+		pcall(function() Hanami.Notify("Skin Changer", "Applied '" .. chosen .. "' to all " .. tostring(#ARSENAL_GUNS) .. " guns.", 2) end)
+	end)
+	makeButton(skins, "Reset all guns to Default", function()
+		for _, g in ipairs(ARSENAL_GUNS) do
+			HANAMI_SKIN_CFG[g] = "Default / None (Default)"
+		end
+		pcall(function() setFlag("skins_skin", "Default / None (Default)", true) end)
+		pcall(function() if Hanami.RefreshLiveSkins then Hanami.RefreshLiveSkins() end end)
+		pcall(function() Hanami.Notify("Skin Changer", "All guns reset to their default look.", 2) end)
+	end)
+	makeLabel(skins, "Visual only. Each gun keeps its own pick; changes apply live to your viewmodel, held tool and backpack. 3D preview viewer from the source isn't included — the menu is the viewer.")
+
+	local armor = makeSection(colL, "Armor Overlay")
+	makeToggle(armor, "Hide armor overlay", "noarmor_enabled")
+	makeLabel(armor, "Hides the facemask/hood blackout screens (ArmorView / HoodBlackout / Facemask / Visor / Blackout) and first-person armor meshes — purely cosmetic, client-side.")
+
+	local hands = makeSection(colR, "Hand Chams")
+	makeToggle(hands, "Enabled", "vm_hand_chams")
+	makeDropdown(hands, "Material", "vm_hand_material", ARSENAL_MATERIALS)
+	HanamiColorRow(hands, "Color", "vm_hand_color")
+
+	local gunChams = makeSection(colR, "Gun Chams")
+	makeToggle(gunChams, "Enabled", "vm_gun_chams")
+	makeDropdown(gunChams, "Material", "vm_gun_material", ARSENAL_MATERIALS)
+	HanamiColorRow(gunChams, "Color", "vm_gun_color")
+
+	local tracers = makeSection(colR, "Bullet Tracers")
+	makeToggle(tracers, "Enabled", "tracer_enabled")
+	HanamiColorRow(tracers, "Color", "tracer_color")
+	makeSlider(tracers, "Thickness", "tracer_width", 0.04, 0.24, 0.01, " studs")
+	makeSlider(tracers, "Fade time", "tracer_lifetime", 0.1, 1.0, 0.05, "s")
+	makeButton(tracers, "Fire test tracer", function()
+		pcall(function() if Hanami.FireTestTracer then Hanami.FireTestTracer() end end)
+	end)
+	makeLabel(tracers, "Tracer starts at your gun's 3D muzzle and ends at the raycast impact of the (post-silent-aim) bullet path. Material column tells you which viewmodel part is hands vs gun.")
+end
 
 -- ---- ESP ----
 do
@@ -7556,6 +7707,7 @@ makeLabel(rosterSection, "Local reference only — lists players in your server.
 -- ============ tabs: Settings gear in the rail, the rest in the top bar ============
 local TAB_DEFS = {
 	{ name = "Combat", icon = ICON_COMBAT },
+	{ name = "Arsenal", icon = ICON_ARSENAL },
 	{ name = "ESP", icon = ICON_ESP },
 	{ name = "World Visuals", icon = ICON_WORLD },
 	{ name = "Misc / Exploits", icon = ICON_MISC },
@@ -9220,17 +9372,19 @@ end)()
 		Visible = false, ZIndex = hudLayer0,
 	})
 	new("UICorner", { Parent = fovRing, CornerRadius = UDim.new(1, 0) })
-	new("UIStroke", { Parent = fovRing, Color = Color3.fromRGB(255, 255, 255), Thickness = 1, Transparency = 0.65 })
+	new("UIStroke", { Parent = fovRing, Color = Color3.fromRGB(255, 255, 255), Thickness = 1.25, Transparency = 0.3 })
 	local snapLineF = new("Frame", {
 		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(0, 2),
 		BackgroundColor3 = Color3.fromRGB(96, 255, 96),
 		BorderSizePixel = 0, Visible = false, ZIndex = hudLayer0,
 	})
+	new("UIStroke", { Parent = snapLineF, Color = Color3.fromRGB(0, 0, 0), Thickness = 1, Transparency = 0.35 })
 	local function placeSnap(ax, ay, bx, by, col)
 		local dx, dy = bx - ax, by - ay
 		local len = (dx * dx + dy * dy) ^ 0.5
 		if len < 1 or len > 4000 then snapLineF.Visible = false return end
-		snapLineF.Size = UDim2.fromOffset(len, 1)
+		snapLineF.Size = UDim2.fromOffset(len, 2)
 		snapLineF.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
 		snapLineF.Rotation = math.deg(math.atan(dy, dx))
 		snapLineF.BackgroundColor3 = col
@@ -9278,6 +9432,18 @@ end)()
 		for i = 1, ARC_SEGS do arcSegs[i].Visible = false end
 		arcImpact.Visible = false
 	end
+
+	-- let the menu announce + hard-reset overlays when the SA mode flips
+	pcall(function()
+		Hanami._saModeReset = function()
+			_saTarget = nil
+			fovRing.Visible = false
+			snapLineF.Visible = false
+			crossV.Visible = false
+			crossH.Visible = false
+			arcHide()
+		end
+	end)
 	local function placeArcSeg(f, ax, ay, bx, by, col)
 		local dx, dy = bx - ax, by - ay
 		local len = (dx * dx + dy * dy) ^ 0.5
@@ -9613,6 +9779,167 @@ pcall(installBowHeldView)
 			end
 			return old(self, ...)
 		end))
+	end
+	-- ── TRIGGERBOT (input-level, guns + bows) — OVX port ──────────────────────
+	-- Fires the held gun/bow when a valid target sits inside the SA FOV and is
+	-- visible. With Silent Aim on it reuses SA's lock, so a green snapline means
+	-- "this will fire" (red/covered = hold fire). With SA's lock off it runs its
+	-- own scan against the same sa_fov. SA keeps redirecting the shots it produces.
+	-- Cadence = the tool's RPM attribute, or Rapid Fire RPM when that mod is on.
+	do
+		local hasInput = type(mouse1press) == "function" and type(mouse1release) == "function"
+		local canCheckActive = type(isrbxactive) == "function"
+		local hasMouseButton = type(UserInputService.IsMouseButtonPressed) == "function"
+		local lastClick, clicking = 0, false
+		local TB_BOW_NAMES = {
+			["Hunting Bow"] = true, ["Compound Bow"] = true, ["Mini Crossbow"] = true,
+			["Blow Pipe"] = true, Speargun = true,
+		}
+		local function fireClick(hold)
+			if clicking then return end
+			clicking = true
+			task.spawn(function()
+				pcall(mouse1press)
+				task.wait(hold or 0.045)
+				pcall(mouse1release)
+				clicking = false
+			end)
+		end
+		local function isDummyModel(model)
+			if model == nil then return false end
+			if model.Name ~= nil and DUMMY_NAMES[model.Name] == true then return true end
+			if type(model.GetAttribute) == "function" then
+				local okA, rd = pcall(function() return model:GetAttribute("RangeDummy") end)
+				if okA and rd == true then return true end
+			end
+			return false
+		end
+		-- FOV + visibility acquisition. ONE FOV source: sa_fov.
+		local function tbTargetVisible(char)
+			local cam = workspace and workspace.CurrentCamera
+			if not cam then return nil end
+			local saTgt = _saTarget
+			if saTgt and saTgt.part and saTgt.part.Parent then
+				if Flags.tb_visible ~= false
+					and not rayClear(cam.CFrame.Position, saTgt.part.Position, saTgt.model) then
+					return nil -- red snapline: covered, hold fire
+				end
+				return saTgt
+			end
+			local m = UserInputService:GetMouseLocation()
+			local crosshair = Vector2.new(m.X, m.Y)
+			local fov = tonumber(Flags.sa_fov) or 90
+			local maxd = tonumber(Flags.sa_max_dist) or 0
+			local bone = tostring(Flags.sa_bone or "Head")
+			local teamChk = Flags.sa_team_check
+			local lhrp = char and char:FindFirstChild("HumanoidRootPart")
+			local best, bestD = nil, fov
+			local function consider(model)
+				if not model or model == char then return end
+				local isDummy = isDummyModel(model)
+				local hum = model:FindFirstChildOfClass("Humanoid")
+				if isDummy then
+					if hum and hum.Health ~= nil and hum.Health <= 0 then return end
+				elseif not (hum and hum.Health and hum.Health > 0) then
+					return
+				end
+				local hrp = model:FindFirstChild("HumanoidRootPart")
+				if maxd > 0 and lhrp and hrp and (hrp.Position - lhrp.Position).Magnitude > maxd then return end
+				local part = pickBone(model, bone, crosshair, cam)
+				if not part then
+					-- BasePart-only dummy: aim at the part itself
+					local okKind, isPart = pcall(function() return model:IsA("BasePart") end)
+					if okKind and isPart then part = model end
+				end
+				if not part then return end
+				local okSp, sp, on = pcall(function() return cam:WorldToViewportPoint(part.Position) end)
+				if not (okSp and on and sp.Z > 0) then return end
+				local d = (Vector2.new(sp.X, sp.Y) - crosshair).Magnitude
+				if d > bestD then return end
+				if Flags.tb_visible ~= false and not rayClear(cam.CFrame.Position, part.Position, model) then return end
+				bestD, best = d, { part = part, point = part.Position, model = model }
+			end
+			pcall(function()
+				for _, pl in ipairs(Players:GetPlayers()) do
+					if pl ~= lp and not (teamChk and sameTeam(pl)) then consider(pl.Character) end
+				end
+			end)
+			if Flags.tb_npc ~= false then
+				pcall(function()
+					for _, fname in ipairs(NPC_FOLDERS) do
+						local folder = workspace:FindFirstChild(fname)
+						if folder then for _, mdl in ipairs(folder:GetChildren()) do consider(mdl) end end
+					end
+					local gr = workspace:FindFirstChild("GunRange")
+					local dum = gr and gr:FindFirstChild("Dummies")
+					if dum then for _, mdl in ipairs(dum:GetChildren()) do consider(mdl) end end
+					for _, d in ipairs(dummyList()) do consider(d) end
+				end)
+			end
+			return best
+		end
+		-- OVX menu/game UI holds the cursor away from centre: never fire then
+		local function tbMenuUp()
+			local cam = workspace and workspace.CurrentCamera
+			local ok, mb = pcall(function() return UserInputService.MouseBehavior end)
+			if ok and mb == Enum.MouseBehavior.LockCenter then return false end
+			if not cam then return true end
+			local vsize = cam.ViewportSize
+			if not vsize then return true end
+			local m = UserInputService:GetMouseLocation()
+			local dx, dy = m.X - vsize.X * 0.5, m.Y - vsize.Y * 0.5
+			return dx * dx + dy * dy > 14400 -- 120 px
+		end
+		trackConnection(RunService.Heartbeat:Connect(function()
+			if not (hasInput and Flags.tb_enabled) then return end
+			if tbMenuUp() then return end
+			if canCheckActive and not isrbxactive() then return end
+			local char = lp.Character
+			if not char or char:GetAttribute("Downed") then return end
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if not (hum and hum.Health > 0) then return end
+			local tool = char:FindFirstChildOfClass("Tool")
+			if not tool then return end
+			local isGun = tool:GetAttribute("GunId") ~= nil
+			local isBow = not isGun and (tool:GetAttribute("BowStyle") ~= nil or TB_BOW_NAMES[tool.Name] == true)
+			if not (isGun or isBow) then return end
+			if tool:GetAttribute("Reloading") == true then return end
+			if isGun and (tonumber(tool:GetAttribute("Ammo")) or 0) <= 0 then return end
+			if isBow and (tonumber(tool:GetAttribute("Loaded") or 1) <= 0) then return end
+			if Flags.tb_skip_holding ~= false and hasMouseButton
+				and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
+			-- Rapid Fire owns the cadence when it's on; otherwise the gun's RPM
+			local rpm = tonumber(tool:GetAttribute("RPM")) or (isBow and 120 or 250)
+			if Flags.wm_rapidfire then rpm = tonumber(Flags.wm_rpm) or 600 end
+			local interval = 60 / math.max(rpm, 1)
+			local now = os.clock()
+			if now - lastClick < interval then return end
+			local tgt = tbTargetVisible(char)
+			if not tgt then return end
+			local mdl = tgt.model or (tgt.part and tgt.part:FindFirstAncestorOfClass("Model"))
+			if not (mdl and mdl ~= char) then return end
+			local h = mdl:FindFirstChildOfClass("Humanoid")
+			if isDummyModel(mdl) then
+				if h and h.Health ~= nil and h.Health <= 0 then return end
+			elseif not (h and h.Health and h.Health > 0) then
+				return
+			end
+			local plr = Players:GetPlayerFromCharacter(mdl)
+			if plr then
+				if plr == lp or sameTeam(plr) then return end
+			elseif Flags.tb_npc == false and not isDummyModel(mdl) then
+				return -- NPCs only when allowed; range dummies always count
+			end
+			lastClick = now
+			-- bows need a real draw before release unless Instant Charge is on
+			local hold = math.min(0.05, interval * 0.5)
+			if isBow then hold = Flags.wm_instantcharge and 0.15 or 0.7 end
+			fireClick(hold)
+		end))
+		trackConnection({ Disconnect = function()
+			if clicking then pcall(mouse1release) end
+			clicking = false
+		end })
 	end
 	trackConnection({ Disconnect = function()
 		-- make the whole aim path inert: hooks stay installed but no-op, so a
@@ -10687,6 +11014,650 @@ end)()
 		speedStop(); spiderStop(); freecamStop()
 		if truss then pcall(function() truss:Destroy() end) truss = nil end
 	end })
+end)()
+
+-- ============================ VIEWMODEL CHAMS & BULLET TRACERS ============================
+-- Port of "SciFi-Chams (2).txt": 17 sci-fi materials, independent hand/gun chams
+-- for the first-person viewmodel (and the held tool in third person), plus neon
+-- bullet tracers spawned from the 3D muzzle to the raycast impact of the actual
+-- (post-silent-aim) fire direction. Client-side cosmetic only.
+;(function()
+	local lp = LocalPlayer
+	local VIEWMODEL_NAMES = {
+		FirearmsViewmodel = true, ShotgunViewmodel = true, PipePistolViewmodel = true,
+		RocketViewmodel = true, SwingingHands = true,
+	}
+	local MATERIALS = {
+		ForceField = Enum.Material.ForceField, Neon = Enum.Material.Neon, Glass = Enum.Material.Glass,
+		Glacier = Enum.Material.Glacier, Foil = Enum.Material.Foil, DiamondPlate = Enum.Material.DiamondPlate,
+		CorrodedMetal = Enum.Material.CorrodedMetal, Metal = Enum.Material.Metal, CrackedLava = Enum.Material.CrackedLava,
+		Ice = Enum.Material.Ice, Basalt = Enum.Material.Basalt, Slate = Enum.Material.Slate,
+		Granite = Enum.Material.Granite, Pebble = Enum.Material.Pebble, SmoothPlastic = Enum.Material.SmoothPlastic,
+		Marble = Enum.Material.Marble, Cobblestone = Enum.Material.Cobblestone,
+	}
+	local stashed = setmetatable({}, { __mode = "k" }) -- part -> original props
+	local ltmStash = setmetatable({}, { __mode = "k" }) -- part -> original LocalTransparencyModifier
+
+	local function stashOriginal(part)
+		if stashed[part] then return end
+		stashed[part] = {
+			Material = part.Material, Color = part.Color,
+			Transparency = part.Transparency, Reflectance = part.Reflectance,
+		}
+	end
+	local function restorePart(part)
+		local orig = stashed[part]
+		if not orig then return end
+		stashed[part] = nil
+		pcall(function()
+			part.Material = orig.Material
+			part.Color = orig.Color
+			part.Transparency = orig.Transparency
+			part.Reflectance = orig.Reflectance
+		end)
+	end
+	local function restoreAll()
+		for part in pairs(stashed) do restorePart(part) end
+		for part, value in pairs(ltmStash) do
+			pcall(function() if part.Parent then part.LocalTransparencyModifier = value end end)
+		end
+		for k in pairs(ltmStash) do ltmStash[k] = nil end
+	end
+
+	local function isHandPart(part)
+		local n = string.lower(tostring(part.Name))
+		if string.find(n, "handle", 1, true) then return false end
+		for _, t in ipairs({ "upperarm", "lowerarm", "hand", "glove", "sleeve", "wrist", "finger", "thumb" }) do
+			if string.find(n, t, 1, true) then return true end
+		end
+		return false
+	end
+	local function isViewmodel(model)
+		if not model or not model.IsA or not model:IsA("Model") then return false end
+		if VIEWMODEL_NAMES[model.Name] then return true end
+		return string.find(tostring(model.Name), "Viewmodel", 1, true) ~= nil
+	end
+
+	local function applyChamsToViewmodel(model)
+		for _, desc in ipairs(model:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				-- never touch Root/Muzzle/Flash (keeps animations & tracers clean)
+				if desc.Name ~= "Root" and desc.Name ~= "Muzzle" and desc.Name ~= "Flash" then
+					if isHandPart(desc) then
+						stashOriginal(desc)
+						if Flags.vm_hand_chams then
+							desc.Material = MATERIALS[tostring(Flags.vm_hand_material)] or Enum.Material.ForceField
+							desc.Color = HanamiColor.parse(Flags.vm_hand_color, Color3.fromRGB(0, 240, 255))
+							desc.Transparency = 0.2
+							desc.Reflectance = 0.5
+						else
+							restorePart(desc)
+						end
+					else
+						stashOriginal(desc)
+						if Flags.vm_gun_chams then
+							desc.Material = MATERIALS[tostring(Flags.vm_gun_material)] or Enum.Material.Neon
+							desc.Color = HanamiColor.parse(Flags.vm_gun_color, Color3.fromRGB(255, 0, 128))
+							desc.Transparency = 0
+							desc.Reflectance = 0.8
+						else
+							restorePart(desc)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local function refreshAll()
+		local cam = workspace and workspace.CurrentCamera
+		local hasViewmodel = false
+		if cam then
+			for _, child in ipairs(cam:GetChildren()) do
+				if isViewmodel(child) then
+					hasViewmodel = true
+					pcall(function() applyChamsToViewmodel(child) end)
+				end
+			end
+		end
+		-- first person: the 3rd-person tool must not render in front of the
+		-- camera; third person: gun chams on the real tool instead
+		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		if tool then
+			for _, desc in ipairs(tool:GetDescendants()) do
+				if desc:IsA("BasePart") then
+					if hasViewmodel then
+						if ltmStash[desc] == nil then ltmStash[desc] = desc.LocalTransparencyModifier end
+						pcall(function() desc.LocalTransparencyModifier = 1 end)
+					else
+						if ltmStash[desc] ~= nil then
+							pcall(function() desc.LocalTransparencyModifier = ltmStash[desc] end)
+							ltmStash[desc] = nil
+						end
+						stashOriginal(desc)
+						if Flags.vm_gun_chams then
+							desc.Material = MATERIALS[tostring(Flags.vm_gun_material)] or Enum.Material.Neon
+							desc.Color = HanamiColor.parse(Flags.vm_gun_color, Color3.fromRGB(255, 0, 128))
+							desc.Transparency = 0
+							desc.Reflectance = 0.8
+						else
+							restorePart(desc)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	trackConnection(RunService.RenderStepped:Connect(function()
+		pcall(refreshAll)
+	end))
+
+	-- ── bullet tracers ──────────────────────────────────────────────────────
+	local TracerFolder = nil
+	local function tracerFolder()
+		if TracerFolder and TracerFolder.Parent then return TracerFolder end
+		pcall(function()
+			local ws = workspace
+			if not ws then return end
+			TracerFolder = ws:FindFirstChild("HanamiTracers")
+			if not TracerFolder then
+				local f = Instance.new("Folder")
+				f.Name = "HanamiTracers"
+				f.Parent = ws
+				TracerFolder = f
+			end
+		end)
+		return TracerFolder
+	end
+
+	local function getMuzzlePosition()
+		local cam = workspace and workspace.CurrentCamera
+		if cam then
+			for _, child in ipairs(cam:GetChildren()) do
+				if isViewmodel(child) then
+					local muzzle = child:FindFirstChild("Muzzle", true) or child:FindFirstChild("Flash", true)
+					if muzzle and muzzle:IsA("BasePart") then
+						return muzzle.Position
+					end
+				end
+			end
+		end
+		local char = lp.Character
+		if char then
+			local tool = char:FindFirstChildOfClass("Tool")
+			if tool then
+				local muzzle = tool:FindFirstChild("Muzzle", true) or tool:FindFirstChild("Flash", true)
+				if muzzle and muzzle:IsA("BasePart") then
+					return muzzle.Position
+				end
+			end
+		end
+		if cam then
+			local base = cam.CFrame
+			return base.Position + (base.RightVector * 0.4) - (base.UpVector * 0.3)
+		end
+		return Vector3.new(0, 0, 0)
+	end
+
+	local function spawnTracer(startPos, endPos)
+		if not Flags.tracer_enabled then return end
+		local folder = tracerFolder()
+		if not folder then return end
+		local dist = (endPos - startPos).Magnitude
+		if dist < 0.5 then return end
+		pcall(function()
+			local tracer = Instance.new("Part")
+			tracer.Name = "Tracer"
+			tracer.Anchored = true
+			tracer.CanCollide = false
+			tracer.CanQuery = false
+			tracer.CanTouch = false
+			tracer.CastShadow = false
+			tracer.Material = Enum.Material.Neon
+			tracer.Color = HanamiColor.parse(Flags.tracer_color, Color3.fromRGB(0, 255, 255))
+			local w = tonumber(Flags.tracer_width) or 0.07
+			tracer.Size = Vector3.new(w, w, dist)
+			tracer.CFrame = CFrame.lookAt((startPos + endPos) / 2, endPos)
+			tracer.Parent = folder
+			local life = tonumber(Flags.tracer_lifetime) or 0.35
+			local tweenOk = pcall(function()
+				local tween = game:GetService("TweenService"):Create(tracer,
+					TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+					{ Transparency = 1, Size = Vector3.new(0.005, 0.005, dist) })
+				tween:Play()
+				if tween.Completed and tween.Completed.Connect then
+					tween.Completed:Connect(function() pcall(function() tracer:Destroy() end) end)
+				end
+			end)
+			if not tweenOk then
+				task.delay(life, function() pcall(function() tracer:Destroy() end) end)
+			end
+		end)
+	end
+
+	-- tracer from the real fire path: origin = the packet's origin, direction =
+	-- the (possibly silent-aim redirected) direction that actually left the gun
+	local function reportFire(origin, dir)
+		pcall(function()
+			local folder = tracerFolder()
+			local cam = workspace and workspace.CurrentCamera
+			local startPos = getMuzzlePosition()
+			local rayParams = RaycastParams.new()
+			rayParams.FilterType = Enum.RaycastFilterType.Exclude
+			rayParams.FilterDescendantsInstances = { lp.Character, cam, folder }
+			local ray = workspace:Raycast(origin, dir * 1500, rayParams)
+			local endPos = (ray and ray.Position) or (origin + dir * 600)
+			spawnTracer(startPos, endPos)
+		end)
+	end
+
+	-- wrap the (already hooked by the packet no-spread option, if any) FireServer
+	local tracerHooked, tracerCheckAt = false, 0
+	local function tracerHook()
+		if tracerHooked then return true end
+		if type(hookfunction) ~= "function" or type(newcclosure) ~= "function" then return false end
+		local fr = nil
+		pcall(function()
+			local rs = game:GetService("ReplicatedStorage")
+			local fars = rs and rs:FindFirstChild("FirearmsRemotes")
+			fr = fars and fars:FindFirstChild("Fire")
+		end)
+		if not fr then return false end
+		local target = fr.FireServer
+		if type(target) ~= "function" then return false end
+		local orig
+		local ok = pcall(function()
+			orig = hookfunction(target, newcclosure(function(self, origin, dir, ...)
+				if Flags.tracer_enabled and typeof(origin) == "Vector3" and typeof(dir) == "Vector3" then
+					task.spawn(function() reportFire(origin, dir) end)
+				end
+				return orig(self, origin, dir, ...)
+			end, "HanamiTracers"))
+		end)
+		tracerHooked = (ok and type(orig) == "function")
+		return tracerHooked
+	end
+	trackConnection(RunService.Heartbeat:Connect(function()
+		if tracerHooked then return end
+		local now = os.clock()
+		if now - tracerCheckAt < 1 then return end
+		tracerCheckAt = now
+		pcall(tracerHook)
+	end))
+
+	-- test path (works without firing): ray from the camera toward the crosshair
+	local function fireTestTracer()
+		local cam = workspace and workspace.CurrentCamera
+		if not cam then return end
+		local startPos = getMuzzlePosition()
+		local dir = cam.CFrame.LookVector
+		local rayParams = RaycastParams.new()
+		rayParams.FilterType = Enum.RaycastFilterType.Exclude
+		rayParams.FilterDescendantsInstances = { lp.Character, cam, tracerFolder() }
+		local ray = nil
+		pcall(function() ray = workspace:Raycast(cam.CFrame.Position, dir * 1500, rayParams) end)
+		local endPos = (ray and ray.Position) or (cam.CFrame.Position + dir * 600)
+		spawnTracer(startPos, endPos)
+	end
+	Hanami.FireTestTracer = fireTestTracer
+
+	trackConnection({ Disconnect = function()
+		restoreAll()
+		pcall(function() if TracerFolder then TracerFolder:Destroy() end end)
+		TracerFolder = nil
+		pcall(function() Hanami.FireTestTracer = nil end)
+	end })
+end)()
+
+-- ============================ SKIN CHANGER (visual, all 17 guns) ============================
+-- Port of "SkinChanger.txt": per-gun visual skins applied live to the camera
+-- viewmodel, the held tool and backpack tools. Optional local-only visual unlock
+-- makes every skin appear owned in craft/shop menus (SkinCraft cache poke + the
+-- GetSkins InvokeServer reply). Session-local config. The source's 3D viewport
+-- preview viewer is NOT ported.
+;(function()
+	local lp = LocalPlayer
+	local VIEWMODEL_NAMES = {
+		FirearmsViewmodel = true, ShotgunViewmodel = true, PipePistolViewmodel = true,
+		RocketViewmodel = true,
+	}
+	local ALL_GUNS = ARSENAL_GUNS
+	local SKIN_LOOKUP = ARSENAL_SKIN_LOOKUP
+	local ALL_SKIN_IDS = ARSENAL_SKIN_IDS
+	local SKIN_BY_ID = {}
+	for _, rec in pairs(SKIN_LOOKUP) do SKIN_BY_ID[rec.id] = rec end
+	local cfg = HANAMI_SKIN_CFG
+
+	local RS = nil
+	local function replicatedStorage()
+		if RS then return RS end
+		local ok, svc = pcall(function() return game:GetService("ReplicatedStorage") end)
+		if ok and svc then RS = svc end
+		return RS
+	end
+	
+	local GUN_SKINS = nil -- nil = unknown, false = unavailable, table = module
+	local gunSkinsProbeAt = 0
+	local function gunSkins()
+		if GUN_SKINS ~= nil then return GUN_SKINS end
+		-- never block a frame on the module streaming in: probe at most once a
+		-- second, non-blocking; require is idempotent once it exists
+		local now = os.clock()
+		if now - gunSkinsProbeAt < 1 then return nil end
+		gunSkinsProbeAt = now
+		local ok, mod = pcall(function()
+			local rs = replicatedStorage()
+			if not rs then error("no ReplicatedStorage") end
+			local m = rs:FindFirstChild("GunSkins")
+			if not m then error("no GunSkins module yet") end
+			return require(m)
+		end)
+		if ok and mod then GUN_SKINS = mod end
+		return GUN_SKINS
+	end
+	local function gunSkinApply(model, toolName, skinId)
+		local gs = gunSkins()
+		if not gs then return false end
+		if skinId and skinId ~= "Default" then
+			if type(gs.apply) ~= "function" then return false end
+			local ok = pcall(gs.apply, model, toolName, skinId)
+			if ok then pcall(function() model:SetAttribute("SkinPainted", true) end) end
+			return ok
+		else
+			if type(gs.unstash) == "function" then pcall(gs.unstash, model) end
+			pcall(function() model:SetAttribute("SkinPainted", nil) end)
+			return true
+		end
+	end
+
+	-- ── visual unlock (local only) ───────────────────────────────────────────
+	local skinCraftPoked = false
+	local function pokeSkinCraft()
+		if skinCraftPoked then return true end
+		pcall(function()
+			local rs = replicatedStorage()
+			if not rs then return end
+			local okReq, skinCraft = pcall(function()
+				local m = rs:FindFirstChild("SkinCraft")
+				if not m then return nil end
+				return require(m)
+			end)
+			local sc = okReq and skinCraft
+			if not (sc and type(sc.row) == "function") then return end
+			local ups = debug.getupvalues(sc.row)
+			if ups and ups[1] and type(ups[1]) == "function" then
+				local ownedUps = debug.getupvalues(ups[1])
+				if ownedUps and type(ownedUps[1]) == "table" then
+					local cacheTable = ownedUps[1]
+					for _, g in ipairs(ALL_GUNS) do
+						cacheTable[g] = { at = os.clock() + 9999999, list = ALL_SKIN_IDS }
+					end
+					skinCraftPoked = true
+				end
+			end
+		end)
+		return skinCraftPoked
+	end
+	local skinHooked = false
+	local oldSkinNamecall = nil
+	local function skinUnlockHook()
+		if skinHooked then return true end
+		if typeof(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" then return false end
+		local ok = pcall(function()
+			oldSkinNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+				local method = (type(getnamecallmethod) == "function") and getnamecallmethod() or ""
+				local notOurs = (type(checkcaller) ~= "function") or not checkcaller()
+				if notOurs and Flags.skins_unlock and method == "InvokeServer" and tostring(self) == "GetSkins" then
+					return ALL_SKIN_IDS
+				end
+				return oldSkinNamecall(self, ...)
+			end, "HanamiSkinChanger"))
+		end)
+		skinHooked = (ok and oldSkinNamecall ~= nil)
+		return skinHooked
+	end
+	if Flags.skins_unlock then
+		pcall(pokeSkinCraft)
+		pcall(skinUnlockHook)
+	end
+	Hanami.OnFlag("skins_unlock", function(v)
+		if v == true then
+			pcall(pokeSkinCraft)
+			pcall(skinUnlockHook)
+		end
+	end)
+
+	-- ── live painting ─────────────────────────────────────────────────────────
+	local function skinLabel(gun) return cfg[gun] or "Default / None (Default)" end
+	local function skinIdFor(gun)
+		local rec = SKIN_LOOKUP[skinLabel(gun)]
+		return rec and rec.id or "Default"
+	end
+	local function getEquippedWeapon()
+		local char = lp.Character
+		if not char then return nil end
+		local tool = char:FindFirstChildOfClass("Tool")
+		if not tool then return nil end
+		local gs = gunSkins()
+		if gs and type(gs.toolName) == "function" then
+			local ok, valid = pcall(gs.toolName, tool.Name)
+			if ok and not valid then return nil end
+		elseif tool.Name == "" then
+			return nil
+		end
+		return tool
+	end
+	local function applyWeaponSkin(model, toolName)
+		if not model then return end
+		pcall(gunSkinApply, model, toolName, skinIdFor(toolName))
+	end
+	local function paintCameraViewmodels()
+		local cam = workspace and workspace.CurrentCamera
+		if not cam then return end
+		local held = getEquippedWeapon()
+		if not held then return end
+		for _, child in ipairs(cam:GetChildren()) do
+			if child:IsA("Model") and (VIEWMODEL_NAMES[child.Name] or string.find(tostring(child.Name), "Viewmodel", 1, true) ~= nil) then
+				applyWeaponSkin(child, held.Name)
+			end
+		end
+	end
+	local function paintHeldTool()
+		local held = getEquippedWeapon()
+		if not held then return end
+		applyWeaponSkin(held, held.Name)
+		local skinId = skinIdFor(held.Name)
+		local rec = SKIN_BY_ID[skinId]
+		pcall(function()
+			if skinId and skinId ~= "Default" then
+				held:SetAttribute("Skin", skinId)
+				held:SetAttribute("SkinRarity", (rec and rec.rarity) or "Common")
+			else
+				held:SetAttribute("Skin", nil)
+				held:SetAttribute("SkinRarity", nil)
+			end
+		end)
+	end
+	local function updateBackpackTools()
+		local bp = lp:FindFirstChild("Backpack")
+		if not bp then return end
+		for _, tool in ipairs(bp:GetChildren()) do
+			if tool:IsA("Tool") then
+				local gs = gunSkins()
+				local known = true
+				if gs and type(gs.toolName) == "function" then
+					local ok, valid = pcall(gs.toolName, tool.Name)
+					known = ok and valid == true
+				end
+				if known then
+					local skinId = skinIdFor(tool.Name)
+					local rec = SKIN_BY_ID[skinId]
+					pcall(function()
+						if skinId and skinId ~= "Default" then
+							tool:SetAttribute("Skin", skinId)
+							tool:SetAttribute("SkinRarity", (rec and rec.rarity) or "Common")
+						else
+							tool:SetAttribute("Skin", nil)
+							tool:SetAttribute("SkinRarity", nil)
+						end
+					end)
+				end
+			end
+		end
+	end
+	local function refreshLiveGun()
+		pcall(paintHeldTool)
+		pcall(paintCameraViewmodels)
+		pcall(updateBackpackTools)
+	end
+	Hanami.RefreshLiveSkins = refreshLiveGun
+
+	-- selection plumbing (menu dropdowns write these flags)
+	Hanami.OnFlag("skins_gun", function(v)
+		local gun = tostring(Flags.skins_gun or "Assault Rifle")
+		pcall(function() setFlag("skins_skin", skinLabel(gun), true) end) -- silent repaint of the skin dropdown
+	end)
+	Hanami.OnFlag("skins_skin", function(v)
+		local gun = tostring(Flags.skins_gun or "Assault Rifle")
+		cfg[gun] = tostring(v or "Default / None (Default)")
+		pcall(refreshLiveGun)
+	end)
+
+	local function isViewmodelish(model)
+		if not model then return false end
+		if VIEWMODEL_NAMES[model.Name] then return true end
+		return string.find(tostring(model.Name), "Viewmodel", 1, true) ~= nil
+	end
+
+	-- viewmodel spawn listener (re-paint when the viewmodel streams in)
+	pcall(function()
+		local cam = workspace and workspace.CurrentCamera
+		if cam and cam.ChildAdded and cam.ChildAdded.Connect then
+			trackConnection(cam.ChildAdded:Connect(function(child)
+				task.delay(0.05, function()
+					pcall(function()
+						if child and child.Parent and child:IsA("Model") and isViewmodelish(child) then
+							local held = getEquippedWeapon()
+							if held then pcall(gunSkinApply, child, held.Name, skinIdFor(held.Name)) end
+						end
+					end)
+				end)
+			end))
+		end
+	end)
+
+	-- weapon-swap detection (held-name change) + initial paint
+	local lastHeldName = nil
+	trackConnection(RunService.RenderStepped:Connect(function()
+		pcall(function()
+			local held = getEquippedWeapon()
+			if held then
+				if held.Name ~= lastHeldName then
+					lastHeldName = held.Name
+					refreshLiveGun()
+				end
+			else
+				lastHeldName = nil
+			end
+		end)
+	end))
+
+	trackConnection({ Disconnect = function()
+		pcall(function() Hanami.RefreshLiveSkins = nil end)
+	end })
+end)()
+
+-- ============================ NO ARMOR OVERLAY ============================
+-- Port of "OVX-NoArmorOverlay.txt": hides facemask/hood blackout screen
+-- overlays and first-person armor meshes. Client-side cosmetic only.
+;(function()
+	local lp = LocalPlayer
+	local STEP = "HanamiNoArmorOverlay"
+	local TRIGGERS = { "armorview", "hoodblackout", "facemask", "visor", "blackout" }
+	local hiddenGuis = {}  -- [gui] = original Enabled
+	local hiddenParts = {} -- [part] = original LocalTransparencyModifier
+	local bound = false
+	local lastCheck = 0
+
+	local function isOverlayName(name)
+		local n = string.lower(tostring(name))
+		for _, t in ipairs(TRIGGERS) do
+			if string.find(n, t, 1, true) then return true end
+		end
+		return false
+	end
+
+	local function restore()
+		for gui, was in pairs(hiddenGuis) do
+			pcall(function() if gui.Parent then gui.Enabled = was end end)
+		end
+		for k in pairs(hiddenGuis) do hiddenGuis[k] = nil end
+		for part, value in pairs(hiddenParts) do
+			pcall(function() if part.Parent then part.LocalTransparencyModifier = value end end)
+		end
+		for k in pairs(hiddenParts) do hiddenParts[k] = nil end
+	end
+
+	local function apply()
+		if not Flags.noarmor_enabled then return end
+		local now = os.clock()
+		if now - lastCheck < 0.25 then return end
+		lastCheck = now
+		pcall(function()
+			local pg = lp and lp.FindFirstChild and lp:FindFirstChild("PlayerGui")
+			if pg then
+				for _, gui in ipairs(pg:GetChildren()) do
+					if gui:IsA("ScreenGui") and isOverlayName(gui.Name) and gui.Enabled then
+						if hiddenGuis[gui] == nil then hiddenGuis[gui] = gui.Enabled end
+						gui.Enabled = false
+					end
+				end
+			end
+			local char = lp.Character
+			if char then
+				for _, obj in ipairs(char:GetChildren()) do
+					if string.find(tostring(obj.Name), "Armor", 1, true) then
+						pcall(function()
+							for _, part in ipairs(obj:GetDescendants()) do
+								if part:IsA("BasePart") then
+									if hiddenParts[part] == nil then hiddenParts[part] = part.LocalTransparencyModifier end
+									part.LocalTransparencyModifier = 1
+								end
+							end
+						end)
+					end
+				end
+			end
+		end)
+	end
+
+	local function start()
+		if bound then return true end
+		if type(RunService.BindToRenderStep) == "function" then
+			local ok = pcall(function()
+				RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 1, apply)
+			end)
+			bound = ok
+			return ok
+		end
+		-- mocked/executor-less environments: fall back to RenderStepped
+		bound = true
+		trackConnection(RunService.RenderStepped:Connect(apply))
+		return true
+	end
+	local function stop()
+		if not bound then return end
+		bound = false
+		pcall(function() RunService:UnbindFromRenderStep(STEP) end)
+		restore()
+	end
+
+	Hanami.OnFlag("noarmor_enabled", function(v)
+		if v == true then start() else stop() end
+	end)
+	trackConnection({ Disconnect = stop })
+	if Flags.noarmor_enabled then pcall(start) end
 end)()
 
 -- ============ boot ============

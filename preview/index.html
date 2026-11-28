@@ -606,6 +606,42 @@ const pages = {
       `})}
     </div>`,
 
+  arsenal: `
+    <div class="col">
+      ${sectionHTML({name:'Skin Changer', fill:true, inner:`
+        ${toggleHTML('Visual skin unlock', {on:true})}
+        ${dropdownHTML({name:'Weapon', items:['Assault Rifle','Semi-Automatic Rifle','Bolt Action Rifle','MP5A4','Handmade SMG','HMLMG','Pump Shotgun','Double Barrel Shotgun','Semi-Automatic Pistol','Revolver','Python Revolver','Boomhandle','Crossbow','Nailgun','Rocket Launcher','Thompson','SKS'], sel:0})}
+        ${dropdownHTML({name:'Skin', items:['Default / None (Default)','Steel Gray (Common)','Forest Green (Common)','Tarnished Brass (Common)','Bone White (Uncommon)','Black Metal (Uncommon)','Banana (Rare)','Winter Hunter (Rare)','DEGRADE Red (Rare)','Crystal Heart (Epic)','Deck the Halls (Epic)','Forgefire (Legendary)'], sel:0})}
+        ${buttonHTML('Apply skin to all guns')}
+        ${buttonHTML('Reset all guns to Default')}
+        <div class="note-small">Visual only — applies live to viewmodel, held tool and backpack. Each gun keeps its own pick.</div>
+      `})}
+      ${sectionHTML({name:'Armor Overlay', fill:false, inner:`
+        ${toggleHTML('Hide armor overlay')}
+        <div class="note-small">Client-side cosmetic — hides facemask / hood blackout screens and first-person armor meshes.</div>
+      `})}
+    </div>
+    <div class="col">
+      ${sectionHTML({name:'Hand Chams', fill:false, inner:`
+        ${toggleHTML('Enabled')}
+        ${dropdownHTML({name:'Material', items:['ForceField','Neon','Glass','Glacier','Foil','DiamondPlate','CorrodedMetal','Metal','CrackedLava','Ice','Basalt','Slate','Granite','Pebble','SmoothPlastic','Marble','Cobblestone'], sel:0})}
+        ${colorRowHTML('Color', '#00F0FF')}
+      `})}
+      ${sectionHTML({name:'Gun Chams', fill:false, inner:`
+        ${toggleHTML('Enabled')}
+        ${dropdownHTML({name:'Material', items:['ForceField','Neon','Glass','Glacier','Foil','DiamondPlate','CorrodedMetal','Metal','CrackedLava','Ice','Basalt','Slate','Granite','Pebble','SmoothPlastic','Marble','Cobblestone'], sel:1})}
+        ${colorRowHTML('Color', '#FF0080')}
+      `})}
+      ${sectionHTML({name:'Bullet Tracers', fill:true, inner:`
+        ${toggleHTML('Enabled')}
+        ${colorRowHTML('Tracer color', '#00FFFF')}
+        ${sliderHTML({name:'Thickness', min:0.04, max:0.24, value:0.07, decimals:2, ending:' studs'})}
+        ${sliderHTML({name:'Fade time', min:0.1, max:1.0, value:0.35, decimals:2, ending:'s'})}
+        ${buttonHTML('Fire test tracer')}
+        <div class="note-small">Spawns from the gun muzzle to the (post-silent-aim) impact point.</div>
+      `})}
+    </div>`,
+
   esp: `
     <div class="col">
       ${sectionHTML({name:'Player ESP', fill:true, inner:`
@@ -751,6 +787,7 @@ const pages = {
 const RBLX = id => `https://www.roblox.com/asset/?id=${id}`;
 const TABS = [
   {id:'combat',  name:'Combat',        asset:18248771514, fb:'rage'},
+  {id:'arsenal', name:'Arsenal',       asset:18657040454, fb:'arsenal'},
   {id:'esp',     name:'ESP',           asset:15453344494, fb:'visuals'},
   {id:'world',   name:'World Visuals', asset:18334626899, fb:'world'},
   {id:'misc',    name:'Misc/Exploits', asset:15453313321, fb:'antiaim'},
