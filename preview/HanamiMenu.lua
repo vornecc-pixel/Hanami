@@ -503,6 +503,9 @@ local DEFAULTS = {
 	hit_marker_width = 420,
 	hit_marker_height = 15,
 	low_fps_on_minimize = true,  -- window unfocused/minimized: HUD crawls to 4 Hz
+	hud_card_pos = "",   -- Target Info panel drag rest position (scale,offX,scale,offY)
+	hud_staff_pos = "",  -- Staff panel drag rest position
+	hud_inv_pos = "",    -- Inventory panel drag rest position
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
@@ -2084,6 +2087,24 @@ trackConnection(UserInputService.InputEnded:Connect(function(input)
 		if st.onRest then st.onRest(st.gui.Position) end
 	end
 end))
+
+-- encode/decode HUD drag rest positions (persisted in configs)
+HanamiHud = (function()
+	local function encode(pos)
+		return string.format("%.4f,%.1f,%.4f,%.1f", pos.X.Scale, pos.X.Offset, pos.Y.Scale, pos.Y.Offset)
+	end
+	local function decode(s)
+		if type(s) ~= "string" then
+			return nil
+		end
+		local sx, ox, sy, oy = s:match("^(-?[%d.]+),(-?[%d.]+),(-?[%d.]+),(-?[%d.]+)$")
+		if not sx then
+			return nil
+		end
+		return UDim2.new(tonumber(sx), tonumber(ox), tonumber(sy), tonumber(oy))
+	end
+	return { encode = encode, decode = decode }
+end)()
 
 local staffPanel, staffPanelInner
 staffPanel = new("Frame", {
@@ -3679,11 +3700,32 @@ local cardHandle = new("Frame", {
 })
 makeHudDraggable(card, cardHandle, function(pos)
 	cardRestPos = pos
+	setFlag("hud_card_pos", HanamiHud.encode(pos), true)
 end)
-makeHudDraggable(staffPanel, staffHeader)
+makeHudDraggable(staffPanel, staffHeader, function(pos)
+	setFlag("hud_staff_pos", HanamiHud.encode(pos), true)
+end)
 makeHudDraggable(invPanel, invHeader, function(pos)
 	invRestPos = pos
+	setFlag("hud_inv_pos", HanamiHud.encode(pos), true)
 end)
+-- re-apply saved panel positions whenever a config loads (or at boot if one auto-loads)
+syncs[#syncs + 1] = function()
+	local p = HanamiHud.decode(Flags.hud_card_pos)
+	if p then
+		cardRestPos = p
+		card.Position = p
+	end
+	local s = HanamiHud.decode(Flags.hud_staff_pos)
+	if s then
+		staffPanel.Position = s
+	end
+	local i = HanamiHud.decode(Flags.hud_inv_pos)
+	if i then
+		invRestPos = i
+		invPanel.Position = i
+	end
+end
 
 -- ─── export for the menu's Item Finder section + small debug surface ────────
 HanamiFinder.search = runFinder
@@ -4140,18 +4182,40 @@ local function showUnloaded()
 	end)
 end
 
--- disable every feature flag (menu/system flags keep their state)
+-- disable every feature flag (menu/system flags keep their state); two-step
+-- armed like unload, with the exact flag count in the arming notification
 local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true }
-local function disableAllFeatures()
-	local count = 0
-	for name, default in pairs(DEFAULTS) do
-		if type(default) == "boolean" and not DISABLE_EXEMPT[name] and Flags[name] then
-			setFlag(name, false)
-			count = count + 1
+local DISABLE_WINDOW = 4 -- seconds the armed state stays valid
+local disableAllFeatures = (function()
+	local armed = false
+	local armedAt = 0
+	return function()
+		local now = os.clock()
+		local count = 0
+		for name, default in pairs(DEFAULTS) do
+			if type(default) == "boolean" and not DISABLE_EXEMPT[name] and Flags[name] then
+				count = count + 1
+			end
 		end
+		if count == 0 then
+			Hanami.Notify("Flags", "Nothing to disable — every feature flag is already off.", 2)
+			return
+		end
+		if not armed or (now - armedAt) > DISABLE_WINDOW then
+			armed = true
+			armedAt = now
+			Hanami.Notify("Flags", ("This will turn OFF %d flag(s) — press Disable all again to confirm."):format(count), 2.8)
+			return
+		end
+		armed = false
+		for name, default in pairs(DEFAULTS) do
+			if type(default) == "boolean" and not DISABLE_EXEMPT[name] and Flags[name] then
+				setFlag(name, false)
+			end
+		end
+		Hanami.Notify("Flags", "Disabled " .. count .. " flag(s).", 2.4)
 	end
-	Hanami.Notify("Flags", "Disabled " .. count .. " flag(s)", 2.4)
-end
+end)()
 
 -- ============ hit marker (screen center-bottom: victim | part | damage) ============
 do
@@ -5510,6 +5574,58 @@ do
 	makeLabel(s3, "Live overlays from the embedded HUD module — they pin to the screen edges and theme with the menu.")
 
 	local s5 = makeSection(colR, "Item Finder")
+	;(function() -- jump list: quick-scroll to any Misc section (sits at the top)
+		local targets = {
+			{ "MOVEMENT", s1 },
+			{ "GAME HUD", hudSec },
+			{ "CAMERA", s2 },
+			{ "VIEWERS", s3 },
+			{ "ITEM FINDER", s5 },
+		}
+		local jumpRow = new("Frame", {
+			Parent = page,
+			Size = UDim2.new(1, 0, 0, 26),
+			BackgroundColor3 = Color3.fromRGB(16, 16, 16),
+			BorderSizePixel = 0,
+			LayoutOrder = -1,
+		})
+		new("TextLabel", {
+			Parent = jumpRow,
+			Position = UDim2.fromOffset(8, 0),
+			Size = UDim2.fromOffset(36, 26),
+			BackgroundTransparency = 1,
+			Text = "JUMP",
+			TextColor3 = TEXT_FAINT,
+			FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 9,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		local x = 48
+		for _, spec in ipairs(targets) do
+			local label = spec[1]
+			local w = math.floor(#label * 6.0 + 14)
+			local btn = new("TextButton", {
+				Parent = jumpRow,
+				Position = UDim2.fromOffset(x, 4),
+				Size = UDim2.fromOffset(w, 18),
+				BackgroundColor3 = BTN_FACE,
+				BorderSizePixel = 0,
+				Text = label,
+				TextColor3 = BTN_TEXT,
+				FontFace = pfont(Enum.FontWeight.Bold),
+				TextSize = 8,
+				AutoButtonColor = false,
+			})
+			new("UIStroke", { Parent = btn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+			btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = BTN_FACE_HOVER }, 0.12) end)
+			btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = BTN_FACE }, 0.12) end)
+			btn.MouseButton1Click:Connect(function()
+				HanamiUI.jumpToSection(spec[2])
+			end)
+			x = x + w + 5
+		end
+		HanamiUI.attachTooltip(jumpRow, "Quick-jump to a section of this page.")
+	end)()
 	makeToggle(s5, "Item finder", "item_finder")
 
 	-- forward declarations (picker handlers close over these)
@@ -7085,13 +7201,14 @@ trackConnection(UserInputService.InputBegan:Connect(function(input, gameProcesse
 	end
 end))
 
+;(function() -- watermark block: own local budget
 -- ============ watermark (stays visible when menu is hidden) ============
 local watermark = new("Frame", {
 	Name = "Watermark",
 	Parent = screenGui,
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, -14, 0, 14),
-	Size = UDim2.fromOffset(172, 26),
+	Size = UDim2.fromOffset(248, 26),
 	BackgroundColor3 = OUTLINE,
 	BorderSizePixel = 0,
 	ZIndex = 25,
@@ -7142,6 +7259,19 @@ local fpsLabel = new("TextLabel", {
 	TextXAlignment = Enum.TextXAlignment.Right,
 	ZIndex = 26,
 })
+local pingLabel = new("TextLabel", {
+	Parent = watermark,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -74, 0, 0),
+	Size = UDim2.new(0, 56, 1, 0),
+	BackgroundTransparency = 1,
+	Text = "-- ms",
+	TextColor3 = TEXT_DIM,
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 11,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	ZIndex = 26,
+})
 Hanami.OnFlag("watermark", function(v)
 	watermark.Visible = v and true or false
 end)
@@ -7158,6 +7288,22 @@ do
 		if fpsAccum >= 0.5 then
 			fpsAccum = 0
 			fpsLabel.Text = string.format("%d FPS", math.floor(fpsSmooth + 0.5))
+			local pingOk, pingValue = pcall(function()
+				local stats = game:GetService("Stats")
+				if type(stats.GetAveragePing) == "function" then
+					return stats:GetAveragePing()
+				end
+				local item = stats.Network and stats.Network:FindFirstChild("ServerStatsItem") and stats.Network.ServerStatsItem["Data Ping"]
+				return item and item:GetValue()
+			end)
+			if pingOk and type(pingValue) == "number" and pingValue >= 0 then
+				local ms = math.floor(pingValue + 0.5)
+				pingLabel.Text = ms .. " ms"
+				pingLabel.TextColor3 = (ms >= 250) and Color3.fromRGB(236, 74, 64) or (ms >= 150) and Color3.fromRGB(240, 210, 70) or TEXT_DIM
+			else
+				pingLabel.Text = "-- ms"
+				pingLabel.TextColor3 = TEXT_DIM
+			end
 		end
 	end))
 end
@@ -7515,6 +7661,8 @@ HanamiColorWheel = (function()
 	end
 
 	return { open = openWheel }
+end)()
+
 end)()
 
 -- ============ command palette (Ctrl+K / Ctrl+F) ============
