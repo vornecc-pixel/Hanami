@@ -458,7 +458,7 @@ local DEFAULTS = {
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
-	theme = "Amethyst",
+	theme = "Gamesense",
 	font = "SourceSansPro",
 }
 
@@ -690,28 +690,34 @@ do
 end
 addPattern(patternHolder)
 
--- lime gradient strip along the top edge
-local topStrip = new("Frame", {
-	Name = "TopBarGradient",
-	Parent = patternHolder,
-	Position = UDim2.fromOffset(0, 0),
-	Size = UDim2.new(1, 0, 0, 4),
-	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-	BorderSizePixel = 0,
-	ZIndex = 2,
+-- accent beam slowly circling the whole window perimeter. One engine-side
+-- Linear UIGradient rotation tween on a UIStroke — no per-frame Lua, so it
+-- stays effectively free on the frame budget.
+local beamStroke = new("UIStroke", {
+	Name = "BorderBeam",
+	Parent = outline,
+	Color = Color3.fromRGB(255, 255, 255),
+	Thickness = 2.25,
 })
-local topStripGradient = new("UIGradient", {
-	Parent = topStrip,
+local beamGradient = new("UIGradient", {
+	Parent = beamStroke,
 	Rotation = 0,
 	Color = ColorSequence.new(ACCENT),
 	Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 1),
-		NumberSequenceKeypoint.new(0.25, 0),
-		NumberSequenceKeypoint.new(0.75, 0),
+		NumberSequenceKeypoint.new(0.34, 1),
+		NumberSequenceKeypoint.new(0.445, 0),
+		NumberSequenceKeypoint.new(0.555, 0),
+		NumberSequenceKeypoint.new(0.66, 1),
 		NumberSequenceKeypoint.new(1, 1),
 	}),
 })
-reg(topStrip, "strip", topStripGradient)
+reg(beamStroke, "strip", beamGradient)
+local beamTween
+pcall(function()
+	beamTween = TweenService:Create(beamGradient, TweenInfo.new(7.5, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), { Rotation = 360 })
+	beamTween:Play()
+end)
 
 local uiScale = new("UIScale", { Parent = outline, Scale = Flags.menu_scale })
 local uiScaleAnim = new("UIScale", { Parent = outline, Scale = 1 })
@@ -1015,6 +1021,11 @@ local function showUnloaded()
 	if not lifecycle.alive then
 		return
 	end
+	if beamTween then
+		pcall(function()
+			beamTween:Cancel()
+		end)
+	end
 	unloaded = true
 	unloadedHintRef.Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD"
 	unloadedGui.Visible = true
@@ -1046,61 +1057,176 @@ local function disableAllFeatures()
 	Hanami.Notify("Flags", "Disabled " .. count .. " flag(s)", 2.4)
 end
 
--- ============ hit marker (white X flash, screen center-bottom) ============
+-- ============ hit marker (screen center-bottom: victim | part | damage) ============
 do
 	local hitMarker = new("Frame", {
 	Name = "HitMarker",
 	Parent = screenGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.68, 0),
-	Size = UDim2.fromOffset(120, 120),
+	Position = UDim2.new(0.5, 0, 0.66, 0),
+	Size = UDim2.fromOffset(284, 40),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
 	ZIndex = 28,
 })
-local hitScale = new("UIScale", { Parent = hitMarker, Scale = 1 })
-local HIT_BAR = 22
-local hitParts = {}
-for _, spec in ipairs({ { -13, -13, 45 }, { 13, -13, -45 }, { -13, 13, -45 }, { 13, 13, 45 } }) do
-	local dx, dy, rot = spec[1], spec[2], spec[3]
-	local bar = new("Frame", {
+	local hitScale = new("UIScale", { Parent = hitMarker, Scale = 1 })
+	local hitOuter = new("Frame", {
+		Name = "Shell",
 		Parent = hitMarker,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, dx, 0.5, dy),
-		Size = UDim2.fromOffset(HIT_BAR, 3),
-		Rotation = rot,
-		BackgroundColor3 = Color3.fromRGB(240, 240, 240),
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundColor3 = currentPalette.OUTLINE,
 		BorderSizePixel = 0,
 		ZIndex = 28,
 	})
-	new("UIStroke", { Parent = bar, Color = Color3.fromRGB(10, 10, 10), Thickness = 1, Transparency = 0.25 })
-	hitParts[#hitParts + 1] = bar
-end
-local hitMarkerToken = 0
-local function fireHitMarker(force)
-	if not force and not Flags.hit_marker_enabled then
-		return
+	local hitInner = new("Frame", {
+		Name = "Body",
+		Parent = hitOuter,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BackgroundColor3 = currentPalette.BODY,
+		BorderSizePixel = 0,
+		ZIndex = 28,
+	})
+	-- left cell: 4-bar X flash (pure code, no assets)
+	local xCell = new("Frame", {
+		Parent = hitInner,
+		Position = UDim2.fromOffset(2, 0),
+		Size = UDim2.fromOffset(34, 38),
+		BackgroundTransparency = 1,
+		ZIndex = 29,
+	})
+	local hitBars = {}
+	for _, spec in ipairs({ { -4.5, -4.5, 45 }, { 4.5, -4.5, -45 }, { -4.5, 4.5, -45 }, { 4.5, 4.5, 45 } }) do
+		local dx, dy, rot = spec[1], spec[2], spec[3]
+		local bar = new("Frame", {
+			Parent = xCell,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, dx, 0.5, dy),
+			Size = UDim2.fromOffset(11, 2),
+			Rotation = rot,
+			BackgroundColor3 = Color3.fromRGB(240, 240, 240),
+			BorderSizePixel = 0,
+			ZIndex = 29,
+		})
+		hitBars[#hitBars + 1] = bar
 	end
-	hitMarkerToken = hitMarkerToken + 1
-	local token = hitMarkerToken
-	hitMarker.Visible = true
-	hitScale.Scale = 1.6
-	for _, bar in ipairs(hitParts) do
-		bar.BackgroundTransparency = 0
+	-- text row: victim | part | damage (fixed cells, auto-centered by layout)
+	local textRow = new("Frame", {
+		Parent = hitInner,
+		Position = UDim2.fromOffset(37, 0),
+		Size = UDim2.new(1, -41, 1, 0),
+		BackgroundTransparency = 1,
+		ZIndex = 29,
+	})
+	new("UIListLayout", {
+		Parent = textRow,
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		Padding = UDim.new(0, 5),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+	local function hitCell(text, width, color, bold, order)
+		return new("TextLabel", {
+			Parent = textRow,
+			LayoutOrder = order,
+			Size = UDim2.new(0, width, 0, 20),
+			BackgroundTransparency = 1,
+			Text = text,
+			TextColor3 = color,
+			FontFace = pfont(bold and Enum.FontWeight.Bold or Enum.FontWeight.Regular),
+			TextSize = 12,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			ZIndex = 29,
+		})
 	end
-	tween(hitScale, { Scale = 1 }, 0.3, Enum.EasingStyle.Quad)
-	for _, bar in ipairs(hitParts) do
-		tween(bar, { BackgroundTransparency = 1 }, 0.45, Enum.EasingStyle.Quad)
+	local nameLabel = hitCell("—", 92, TEXT, false, 1)
+	local pipe1 = hitCell("|", 6, TEXT_FAINT, false, 2)
+	local partLabel = hitCell("—", 78, TEXT_DIM, false, 3)
+	local pipe2 = hitCell("|", 6, TEXT_FAINT, false, 4)
+	local damageLabel = hitCell("—", 34, ACCENT, true, 5)
+	reg(damageLabel, "text")
+	local hitLabels = { nameLabel, pipe1, partLabel, pipe2, damageLabel }
+
+	-- demo sample (no live combat hooks): a random other player, a plausible
+	-- R15 body part and a rolled damage value
+	local HIT_PARTS = { "UpperTorso", "Head", "RightUpperArm", "LeftLowerLeg", "HumanoidRootPart" }
+	local function normalizeHit(a, b, c)
+		if type(a) == "table" then
+			return a.name or a.user or a.victim, a.part or a.bodyPart or a.hitPart, tonumber(a.damage or a.dmg)
+		end
+		if type(a) == "string" then
+			return a, type(b) == "string" and b or nil, tonumber(c)
+		end
+		return nil
 	end
-	task.delay(0.5, function()
-		if token ~= hitMarkerToken then
+	local function sampleHit()
+		local others = {}
+		pcall(function()
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer then
+					others[#others + 1] = plr.Name
+				end
+			end
+		end)
+		local name = "Player"
+		if #others > 0 then
+			name = others[math.random(1, #others)]
+		end
+		return name, HIT_PARTS[math.random(1, #HIT_PARTS)], math.random(15, 95)
+	end
+	local hitMarkerToken = 0
+	local function fireHitMarker(a, b, c)
+		local force = (a == true)
+		if not force and not Flags.hit_marker_enabled then
 			return
 		end
-		hitMarker.Visible = false
-	end)
-	Hanami._hitMarkersFired = (Hanami._hitMarkersFired or 0) + 1
-end
+		if force then
+			a = nil
+		end
+		local name, part, damage = normalizeHit(a, b, c)
+		if not name then
+			name, part, damage = sampleHit()
+		end
+		hitMarkerToken = hitMarkerToken + 1
+		local token = hitMarkerToken
+		nameLabel.Text = tostring(name)
+		partLabel.Text = tostring(part or "—")
+		damageLabel.Text = damage and tostring(math.floor(damage + 0.5)) or "—"
+		hitMarker.Visible = true
+		hitOuter.BackgroundTransparency = 0
+		hitInner.BackgroundTransparency = 0
+		for _, label in ipairs(hitLabels) do
+			label.TextTransparency = 0
+		end
+		for _, bar in ipairs(hitBars) do
+			bar.BackgroundTransparency = 0
+		end
+		hitScale.Scale = 1.35
+		tween(hitScale, { Scale = 1 }, 0.28, Enum.EasingStyle.Quad)
+		for _, bar in ipairs(hitBars) do
+			tween(bar, { BackgroundTransparency = 1 }, 0.5, Enum.EasingStyle.Quad)
+		end
+		task.delay(1.7, function()
+			if token ~= hitMarkerToken then
+				return
+			end
+			tween(hitOuter, { BackgroundTransparency = 1 }, 0.3)
+			tween(hitInner, { BackgroundTransparency = 1 }, 0.3)
+			for _, label in ipairs(hitLabels) do
+				tween(label, { TextTransparency = 1 }, 0.3)
+			end
+		end)
+		task.delay(2.1, function()
+			if token ~= hitMarkerToken then
+				return
+			end
+			hitMarker.Visible = false
+		end)
+		Hanami._hitMarkersFired = (Hanami._hitMarkersFired or 0) + 1
+	end
 	Hanami.HitMarker = fireHitMarker
 end
 
@@ -1727,7 +1853,7 @@ do
 	makeButton(hitmarkers, "Test hit marker", function()
 		Hanami.HitMarker(true)
 	end)
-	makeLabel(hitmarkers, "White X flash at screen center-bottom on hit. Companion scripts call Hanami.HitMarker() — the toggle gates it.")
+	makeLabel(hitmarkers, "Shows \"victim | body part | damage\" at screen center-bottom on hit. Companion scripts call Hanami.HitMarker({ name = \"SonicFax29\", part = \"UpperTorso\", damage = 34 }) — the toggle gates it.")
 
 	local about = makeSection(colR, "About")
 	makeLabel(about, "State only — no aim logic is included. Attach your own via Hanami.OnFlag.")
@@ -2006,7 +2132,7 @@ refreshConfigList()
 local appearanceSection = makeSection(settingsPage, "Appearance")
 makeDropdown(appearanceSection, "Theme", "theme", { "Gamesense", "Crimson", "Azure", "Amethyst", "Gold", "Mono" })
 makeDropdown(appearanceSection, "Font", "font", { "SourceSansPro", "Gotham", "RobotoMono" })
-makeLabel(appearanceSection, "Themes recolor the accent live. Font applies on click. Both persist with configs.")
+makeLabel(appearanceSection, "Themes retint the whole UI — chrome, bodies, tracks, buttons and accent. Font applies on click. Both persist with configs.")
 
 -- Window section: width / height tweakers
 local windowSection = makeSection(settingsPage, "Window")
@@ -2443,7 +2569,7 @@ local function applyFont(name)
 end
 
 local function applyTheme(name)
-	local theme = THEMES[name] or THEMES.Amethyst
+	local theme = THEMES[name] or THEMES.Gamesense
 	ACCENT = theme.Accent
 	ACCENT_DARK = theme.Dark
 	ACCENT_SOFT = theme.Soft
@@ -2712,7 +2838,7 @@ task.defer(function()
 end)
 selectTab("Combat")
 refreshKeyUI()
-sweepPalette(screenGui, PaletteKit.base(), THEMES[Flags.theme] or THEMES.Amethyst)
+sweepPalette(screenGui, PaletteKit.base(), THEMES[Flags.theme] or THEMES.Gamesense)
 Hanami.Notify("OV-X", "menu loaded — press INS to hide", 4)
 
 return Hanami
