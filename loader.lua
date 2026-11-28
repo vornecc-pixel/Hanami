@@ -1,14 +1,26 @@
 -- OV-X (OverTonight) loader — paste ONCE, never change it again.
 --
+--   After the PR merges into the default branch, this ONE-LINER IS FINAL:
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/vornecc-pixel/Hanami/Fuck-Nigga/loader.lua", true))()
+--
+-- Until then, use the branch copy (it points at the same file):
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/vornecc-pixel/Hanami/arena/3404d047-hanami/loader.lua", true))()
 --
 -- The loader itself is permanent. Every time it runs it fetches the
--- CURRENT menu from the repository (cache-bypassed), so anything pushed
--- to the branch shows up for you without touching this file. The second
--- argument on HttpGet asks the executor for a no-cache request; a plain
--- fallback request is tried if the executor rejects it.
+-- CURRENT menu from the repository (cache-bypassed), trying the stable
+-- default branch first, then main, then the dev branch as a fallback —
+-- so once merged, the default-branch copy serves the latest menu no
+-- matter how many times the menu file is committed. The 404 body from a
+-- missing path is far smaller than the menu, so failed sources are
+-- skipped by the size check below. The second HttpGet argument asks
+-- the executor for a no-cache request; a plain fallback is tried per
+-- source if the executor rejects it.
 
-local SOURCE = "https://raw.githubusercontent.com/vornecc-pixel/Hanami/arena/3404d047-hanami/preview/HanamiMenu.lua"
+local SOURCES = {
+	"https://raw.githubusercontent.com/vornecc-pixel/Hanami/Fuck-Nigga/preview/HanamiMenu.lua",
+	"https://raw.githubusercontent.com/vornecc-pixel/Hanami/main/preview/HanamiMenu.lua",
+	"https://raw.githubusercontent.com/vornecc-pixel/Hanami/arena/3404d047-hanami/preview/HanamiMenu.lua",
+}
 local LOADER_NAME = "OV-X"
 
 local function notify(text)
@@ -60,17 +72,19 @@ local function notify(text)
 end
 
 local function fetch()
-	local ok, body = pcall(function()
-		return game:HttpGet(SOURCE, true) -- no-cache request
-	end)
-	if ok and type(body) == "string" and #body > 1000 then
-		return body
-	end
-	local ok2, body2 = pcall(function()
-		return game:HttpGet(SOURCE) -- fallback: executor rejected the flag
-	end)
-	if ok2 and type(body2) == "string" and #body2 > 1000 then
-		return body2
+	for _, source in ipairs(SOURCES) do
+		local ok, body = pcall(function()
+			return game:HttpGet(source, true) -- no-cache request
+		end)
+		if ok and type(body) == "string" and #body > 1000 then
+			return body
+		end
+		local ok2, body2 = pcall(function()
+			return game:HttpGet(source) -- fallback: executor rejected the flag
+		end)
+		if ok2 and type(body2) == "string" and #body2 > 1000 then
+			return body2
+		end
 	end
 	return nil
 end
