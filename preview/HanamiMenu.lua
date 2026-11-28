@@ -1277,94 +1277,44 @@ function Hanami.Notify(title, text, duration)
 end
 
 
--- ============ custom cursor (OV-X mark) — brand ring + stitched X, slowly spinning ============
+-- ============ custom cursor (Gengar) — rbxassetid://11768101227, click = pounce ============
+-- Idle: a slow breathe (separate UIScale from the click pop so the two never fight).
+-- Click: pounce — scale pop with back-ease overshoot, a bite twist + violet flash on
+-- the glyph, a Gengar-purple shockwave ring and six shard sparks.
 local unloaded = false -- shared with the farewell overlay + this cursor gate
 local setMenuCursor, cancelCursorSpin
 do
 local cursor = new("Frame", {
-	Name = "OVXCursor",
+	Name = "GengarCursor",
 	Parent = screenGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.fromOffset(-300, -300),
-	Size = UDim2.fromOffset(44, 44),
+	Size = UDim2.fromOffset(46, 46),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
 	ZIndex = 60,
 })
+-- idle breathe and click pop are separate UIScales on the same frame; Roblox
+-- multiplies multiple UIScales, so the two animations never steal each other's property
+local cursorBreathe = new("UIScale", { Parent = cursor, Scale = 1 })
 local cursorPulse = new("UIScale", { Parent = cursor, Scale = 1 })
-local cursorSpin = new("Frame", {
-	Name = "Spin",
+local cursorImage = new("ImageLabel", {
+	Name = "Glyph",
 	Parent = cursor,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0),
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
+	Image = "rbxassetid://11768101227",
+	ScaleType = Enum.ScaleType.Fit,
 	ZIndex = 60,
 })
--- soft dark backing disc so the line art survives bright backdrops
-local backing = new("Frame", {
-	Parent = cursorSpin,
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.fromOffset(25, 25),
-	BackgroundColor3 = Color3.fromRGB(8, 8, 8),
-	BackgroundTransparency = 0.66,
-	BorderSizePixel = 0,
-	ZIndex = 60,
-})
-new("UICorner", { Parent = backing, CornerRadius = UDim.new(1, 0) })
--- orbit ring carried by the OV-X brand gradient — the signature
-local ring = new("Frame", {
-	Parent = cursorSpin,
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.fromOffset(34, 34),
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	ZIndex = 61,
-})
-new("UICorner", { Parent = ring, CornerRadius = UDim.new(1, 0) })
-local ringStroke = new("UIStroke", {
-	Parent = ring,
-	Color = Color3.fromRGB(255, 255, 255),
-	Thickness = 2,
-})
-makeOvGradient(ringStroke, 0)
--- clean X core: two bone-white crossed bars, dark rims
-local function markBar(rot)
-	local bar = new("Frame", {
-		Parent = cursorSpin,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.fromOffset(17, 2.2),
-		Rotation = rot,
-		BackgroundColor3 = Color3.fromRGB(240, 240, 240),
-		BorderSizePixel = 0,
-		ZIndex = 61,
-	})
-	new("UICorner", { Parent = bar, CornerRadius = UDim.new(1, 0) })
-	new("UIStroke", { Parent = bar, Color = Color3.fromRGB(8, 8, 8), Thickness = 0.75, Transparency = 0.1 })
-	return bar
-end
-markBar(45)
-markBar(-45)
-local hub = new("Frame", {
-	Parent = cursorSpin,
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.fromOffset(4, 4),
-	BackgroundColor3 = Color3.fromRGB(236, 64, 133),
-	BorderSizePixel = 0,
-	ZIndex = 62,
-})
-new("UICorner", { Parent = hub, CornerRadius = UDim.new(1, 0) })
--- slow engine-side spin (~9s per revolution, cancelled on unload)
-local cursorSpinTween
+-- slow idle breathe (~1.9s cycle, reverses), cancelled on unload
+local breatheTween
 pcall(function()
-	cursorSpinTween = TweenService:Create(cursorSpin, TweenInfo.new(9, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), { Rotation = 360 })
-	cursorSpinTween:Play()
+	breatheTween = TweenService:Create(cursorBreathe, TweenInfo.new(1.9, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Scale = 1.07 })
+	breatheTween:Play()
 end)
 -- menu open: mouse is free (Default) + custom glyph.
 -- menu hidden/unloaded: mouse is LOCKED again (LockCenter) — the game takes
@@ -1434,15 +1384,24 @@ do
 		end))
 	end
 end
--- click burst: expanding brand ring + shard sparks + a pop of the cursor itself
+-- click pounce: shockwave ring + shard sparks + a bite twist/pop of the glyph
 local activeBursts = 0
 local function cursorBurst(x, y)
 	if activeBursts >= 36 then
 		return
 	end
 	activeBursts = activeBursts + 1
+	-- the pounce itself: rear up with a back-ease overshoot, twist, violet flash
+	cursorPulse.Scale = 1.55
+	tween(cursorPulse, { Scale = 1 }, 0.34, Enum.EasingStyle.Back)
+	pcall(function()
+		cursorImage.Rotation = -14
+		cursorImage.ImageColor3 = Color3.fromRGB(216, 160, 255)
+		tween(cursorImage, { Rotation = 0, ImageColor3 = Color3.fromRGB(255, 255, 255) }, 0.34, Enum.EasingStyle.Back)
+	end)
+	-- shockwave ring in Gengar violet
 	local ringF = new("Frame", {
-		Name = "OVXBurstRing",
+		Name = "GengarBurstRing",
 		Parent = screenGui,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromOffset(x, y),
@@ -1452,10 +1411,11 @@ local function cursorBurst(x, y)
 		ZIndex = 58,
 	})
 	new("UICorner", { Parent = ringF, CornerRadius = UDim.new(1, 0) })
-	local ringStroke = new("UIStroke", { Parent = ringF, Color = Color3.fromRGB(203, 47, 164), Thickness = 2 })
+	local ringStroke = new("UIStroke", { Parent = ringF, Color = Color3.fromRGB(147, 61, 226), Thickness = 2 })
 	local ringScale = new("UIScale", { Parent = ringF, Scale = 0.6 })
 	tween(ringScale, { Scale = 3.2 }, 0.45, Enum.EasingStyle.Quad)
 	tween(ringStroke, { Transparency = 1 }, 0.45, Enum.EasingStyle.Quad)
+	-- six shard sparks, every third one bone-white
 	local sparks = {}
 	for i = 1, 6 do
 		local rad = math.rad(i * 60 + math.random(-14, 14))
@@ -1467,7 +1427,7 @@ local function cursorBurst(x, y)
 			Position = UDim2.fromOffset(x, y),
 			Size = UDim2.fromOffset(3, 10),
 			Rotation = math.deg(rad),
-			BackgroundColor3 = Color3.fromRGB(255, 84, 152),
+			BackgroundColor3 = (i % 3 == 0) and Color3.fromRGB(240, 240, 255) or Color3.fromRGB(186, 104, 255),
 			BorderSizePixel = 0,
 			ZIndex = 58,
 		})
@@ -1475,8 +1435,6 @@ local function cursorBurst(x, y)
 		sparks[#sparks + 1] = spark
 		tween(spark, { Position = UDim2.fromOffset(x + dx * dist, y + dy * dist), BackgroundTransparency = 1 }, 0.42, Enum.EasingStyle.Quad)
 	end
-	cursorPulse.Scale = 1.4
-	tween(cursorPulse, { Scale = 1 }, 0.22, Enum.EasingStyle.Back)
 	task.delay(0.55, function()
 		activeBursts = activeBursts - 1
 		pcall(function()
@@ -1506,9 +1464,16 @@ trackConnection(UserInputService.InputBegan:Connect(function(input)
 end))
 cancelCursorSpin = function()
 	pcall(function()
-		if cursorSpinTween then
-			cursorSpinTween:Cancel()
+		if breatheTween then
+			breatheTween:Cancel()
 		end
+	end)
+	-- settle the glyph back to rest on unload
+	pcall(function()
+		cursorPulse.Scale = 1
+		cursorBreathe.Scale = 1
+		cursorImage.Rotation = 0
+		cursorImage.ImageColor3 = Color3.fromRGB(255, 255, 255)
 	end)
 end
 end
