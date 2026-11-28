@@ -4676,6 +4676,69 @@ UI.BUILD_TAB = "Combat"  -- set by each page block before building
 UI.BUILD_SECTION = ""    -- set by makeSection on entry
 UI.menuIndex = {}        -- { tab, section, label, flag, row } for the Ctrl+K palette
 UI.TIPS = {
+	wm_nosway = "Zeroes viewmodel sway (def aimSway + state sway/swayVel/aimSwayCF).",
+	wm_instantads = "Instant ADS: forces the state ads value to 1 the moment the aim button is held.",
+	wm_autofire = "Auto fire: forces the weapon def's auto flag — semi-automatics fire fully automatic.",
+	wm_rapidfire = "Rapid fire: raises the def RPM to the slider value (never lowers it). Server still grades real cadence.",
+	wm_rpm = "Rapid fire rate in rounds per minute (100–1200). Used only when Rapid fire is on.",
+	wm_instantcharge = "Instant charge (bow): pins the bow draw/charge state to fully drawn every frame.",
+	wm_fastcycle = "Fast cycle: strips bolt/pump/strike delays from the viewmodel (strikeInterval 0.001, bolt/pump actions off). Server still caps real cadence.",
+	wm_range = "Range override: sets the held tool's Range attribute to 100000 while enabled (restored when off / on unload).",
+	sa_bone = "Which body part Silent Aim shoots at: Head, Torso/HRP, or the part closest to your crosshair.",
+	sa_team_check = "Skips teammates. Compares Team when both sides have one; teamless servers skip nobody.",
+	sa_target_npc = "Also locks Scientists, Sleepers, Animals and GunRange dummies when a player isn't the best candidate.",
+	sa_show_fov = "Draws the FOV circle that limits which targets the aimbot may lock.",
+	sa_snapline = "Draws a line from your crosshair to the locked target — green when clear, red when covered.",
+	sa_cross = "Draws a small cross on the locked target — green when clear, red when covered.",
+	sa_max_dist = "Maximum lock distance in meters. 0 = unlimited.",
+	ka_team_check = "Skips teammates (attribute relation: TeamId/TeamMates/ClanId, falling back to Team).",
+	ka_npc = "Also strikes Scientists, Sleepers, Animals and GunRange dummies.",
+	ka_range = "Maximum strike range in studs, additionally capped by the tool's own Reach attribute.",
+	ka_speed = "Attack speed multiplier (1–20). Cadence = max(swing time, 0.85s) divided by this divided by 10.",
+	sp_state = "Forces the Climbing humanoid state while spidering, which makes the climb animation play.",
+	hud_inv_width = "Width of the Inventory Viewer panel in pixels.",
+	hud_inv_height = "Height of the Inventory Viewer panel in pixels.",
+	hs_head_sound = "Which sound plays on a headshot confirmation.",
+	hs_head_volume = "Headshot hitsound volume (1–10).",
+	hs_head_pitch = "Headshot hitsound pitch (1–20, 10 = normal).",
+	hs_body_enabled = "Play a sound when the server confirms a body hit.",
+	hs_body_sound = "Which sound plays on a body-hit confirmation.",
+	hs_body_volume = "Body hitsound volume (1–10).",
+	hs_body_pitch = "Body hitsound pitch (1–20, 10 = normal).",
+	hs_kill_enabled = "Play a sound when the silent-aim target dies within 1.5s of a confirmed hit.",
+	hs_kill_sound = "Which sound plays on a silent-aim kill.",
+	hs_kill_volume = "Kill hitsound volume (1–10).",
+	hs_kill_pitch = "Kill hitsound pitch (1–20, 10 = normal).",
+	w_font = "World ESP text size in pixels.",
+	w_trees = "Show distance for trees.",
+	w_stone = "Show distance for stone nodes.",
+	w_metal = "Show distance for metal ore rocks.",
+	w_sulfur = "Show distance for sulfur rocks.",
+	w_hemp = "Show distance for hemp plants.",
+	w_plants = "Show distance for wild plants.",
+	w_crops = "Show distance for wild crops.",
+	w_barrels = "Show distance for loot barrels.",
+	w_crates = "Show distance for generic crates (military/elite/locked excluded).",
+	w_military = "Show distance for military crates.",
+	w_elite = "Show distance for elite crates.",
+	w_locked = "Show distance for locked crates.",
+	w_toolbox = "Show distance for toolboxes.",
+	w_ore = "Show distance for metal ore pickups.",
+	w_sci = "Show distance for scientists.",
+	w_animals = "Show distance for animals.",
+	w_sleepers = "Show distance for sleepers.",
+	w_drops = "Show distance for dropped items.",
+	w_backpacks = "Show distance for death backpacks.",
+	w_vehicles = "Show distance for vehicles (cars, minicopters, boats, drones).",
+	w_airdrop = "Show distance for airdrops.",
+	w_heli = "Show distance for the patrol helicopter.",
+	w_bradley = "Show distance for the Bradley APC.",
+	hs_head_enabled = "Play a sound when the server confirms a headshot.",
+	af_autoequip = "Automatically equip the right melee tool (Hatchet/Pickaxe) for the node you're striking.",
+	af_instant = "Instant swing: lowers the held tool's SwingTime to 0.3 (the server still grades against the original).",
+	af_filter = "Only auto-farm the selected node kind. Ore = stone + metal + sulfur.",
+	af_range = "Maximum strike range in studs, additionally capped by the tool's own Reach attribute.",
+	af_speed = "Attack speed multiplier (1–20). The server still caps real cadence.",
 	wm_norecoil = "Zeroes gun recoil and bow shake (weapon def tables + recoil state).",
 	pkt_nospread = "Packet spread recenter: rewrites Fire.direction onto the held view server-side. Skipped automatically while Silent Aim is redirecting (SA wins for that frame).",
 	traj_arc = "Trajectory arc: draws the bow silent-aim shot's predicted path with a green (hit) / red (miss) impact marker. Needs Snap on shot mode.",
@@ -9402,7 +9465,6 @@ pcall(installBowHeldView)
 	end))
 
 		-- ── firearms redirect hook (both modes share one __namecall hook) ────────
-	local hookInstalled = false
 	if type(hookmetamethod) == "function" and type(newcclosure) == "function"
 		and type(getnamecallmethod) == "function" then
 		local firingOwn = false
@@ -9470,16 +9532,9 @@ pcall(installBowHeldView)
 			end
 			return old(self, ...)
 		end))
-		hookInstalled = true
 	end
-	pcall(function()
-		if hookInstalled then return end
-		-- firearms remotes appear after first weapon load; retry binding on demand
-		trackConnection(RunService.Heartbeat:Connect(function()
-			if hookInstalled then return end
-			pcall(refreshRemotes)
-		end))
-	end)
+	-- remotes resolve lazily inside the hook (FIRE_REMOTE/HIT_REMOTE are
+	-- watched upvalues); no retry loop needed beyond the 1Hz watchers above.
 end)()
 
 -- ============================ WEAPON MODS ============================
