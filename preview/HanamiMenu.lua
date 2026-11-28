@@ -163,7 +163,7 @@ local function makeOvGradient(instance, rotation)
 	return grad
 end
 
--- the logo: gradient ring + stylized diagonal "X" (long tail, counter-bar, detached notch)
+-- the logo: line-art OV-X — thin double rings + a stitched triple-line X
 local function makeLogo(parent, size, zindex)
 	size = size or 30
 	zindex = zindex or 3
@@ -175,6 +175,7 @@ local function makeLogo(parent, size, zindex)
 		BorderSizePixel = 0,
 		ZIndex = zindex,
 	})
+	-- outer thin ring
 	local ring = new("Frame", {
 		Parent = logo,
 		Size = UDim2.fromScale(1, 1),
@@ -186,26 +187,80 @@ local function makeLogo(parent, size, zindex)
 	local ringStroke = new("UIStroke", {
 		Parent = ring,
 		Color = Color3.fromRGB(255, 255, 255),
-		Thickness = math.max(2, size * 0.14),
+		Thickness = math.max(1.5, size * 0.055),
 	})
 	makeOvGradient(ringStroke, 75)
-	local function bar(rot, len, thick, xScale, yScale)
+	if size >= 22 then
+		-- ghost ring: second line-art circle, slightly faded
+		local ring2 = new("Frame", {
+			Parent = logo,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 0),
+			Size = UDim2.fromOffset(size * 0.8, size * 0.8),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = zindex,
+		})
+		new("UICorner", { Parent = ring2, CornerRadius = UDim.new(1, 0) })
+		local stroke2 = new("UIStroke", {
+			Parent = ring2,
+			Color = Color3.fromRGB(255, 255, 255),
+			Thickness = math.max(1, size * 0.03),
+			Transparency = 0.45,
+		})
+		makeOvGradient(stroke2, 75)
+	end
+	-- solid gradient bar helper (perp = offset in pixels along the bar's normal)
+	local function solidBar(rot, len, thick, xScale, yScale, perp)
+		local rad = math.rad(rot)
+		local nx, ny = -math.sin(rad), math.cos(rad)
 		local b = new("Frame", {
 			Parent = logo,
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5 + (xScale or 0), 0, 0.5 + (yScale or 0), 0),
-			Size = UDim2.fromOffset(len, thick),
+			Position = UDim2.new(0.5 + (xScale or 0), nx * (perp or 0), 0.5 + (yScale or 0), ny * (perp or 0)),
+			Size = UDim2.fromOffset(len, math.max(1, thick)),
 			Rotation = rot,
 			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
 			BorderSizePixel = 0,
 			ZIndex = zindex + 1,
 		})
-		makeOvGradient(b, 90)
+		makeOvGradient(b, 75)
 		return b
 	end
-	bar(45, size * 1.5, math.max(2, size * 0.24), 0.04, 0.04) -- main diagonal (long tail, lower right)
-	bar(-45, size * 0.94, math.max(2, size * 0.22)) -- counter diagonal
-	bar(-45, size * 0.28, math.max(2, size * 0.15), 0.27, -0.27) -- detached notch, upper right
+	if size >= 34 then
+		-- stitched X: three parallel lines per diagonal, like etched line art
+		local gap = size * 0.075
+		local thMain = math.max(1.5, size * 0.027)
+		local thCross = math.max(1.5, size * 0.024)
+		for _, off in ipairs({ -gap, 0, gap }) do
+			solidBar(45, size * 0.78, thMain, 0.03, 0.03, off) -- main diagonal
+		end
+		for _, off in ipairs({ -gap, 0, gap }) do
+			solidBar(-45, size * 0.6, thCross, 0, 0, off) -- counter diagonal
+		end
+		solidBar(-45, size * 0.17, thCross, 0.3, -0.3, 0) -- detached notch, upper right
+		-- center focal ring
+		local focal = new("Frame", {
+			Parent = logo,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 0),
+			Size = UDim2.fromOffset(size * 0.17, size * 0.17),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = zindex + 1,
+		})
+		new("UICorner", { Parent = focal, CornerRadius = UDim.new(1, 0) })
+		local focalStroke = new("UIStroke", {
+			Parent = focal,
+			Color = Color3.fromRGB(255, 255, 255),
+			Thickness = math.max(1, size * 0.02),
+		})
+		makeOvGradient(focalStroke, 90)
+	else
+		-- compact mark for small placements: solid bars + thin rings
+		solidBar(45, size * 1.2, math.max(2, size * 0.2), 0.04, 0.04, 0)
+		solidBar(-45, size * 0.74, math.max(2, size * 0.18), 0, 0, 0)
+	end
 	return logo
 end
 
@@ -421,6 +476,7 @@ if existing then
 	existing:Destroy()
 end
 
+
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "HanamiMenu"
 screenGui.ResetOnSpawn = false
@@ -428,6 +484,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.DisplayOrder = 999
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 screenGui.Parent = guiParent
+
 
 -- ============ lifecycle (true unload) ============
 local lifecycle = { alive = true, connections = {} }
@@ -537,17 +594,30 @@ local caption = new("Frame", {
 	ZIndex = 2,
 })
 caption.Active = true
+local chevron = new("TextLabel", {
+	Parent = caption,
+	Position = UDim2.fromOffset(16, 0),
+	Size = UDim2.fromOffset(14, 34),
+	BackgroundTransparency = 1,
+	Text = "›",
+	TextColor3 = ACCENT,
+	FontFace = zfont(Enum.FontWeight.Bold),
+	TextSize = 16,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+reg(chevron, "text")
 local pageTitle = new("TextLabel", {
 	Name = "PageTitle",
 	Parent = caption,
-	Position = UDim2.fromOffset(192, 0),
-	Size = UDim2.fromOffset(240, 34),
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, -20, 0, 0),
+	Size = UDim2.fromOffset(200, 34),
 	BackgroundTransparency = 1,
 	Text = "COMBAT",
 	TextColor3 = Color3.fromRGB(217, 217, 217),
 	FontFace = zfont(Enum.FontWeight.Bold),
-	TextSize = 14,
-	TextXAlignment = Enum.TextXAlignment.Left,
+	TextSize = 15,
+	TextXAlignment = Enum.TextXAlignment.Center,
 })
 makeOvGradient(new("TextLabel", {
 	Parent = caption,
@@ -2075,26 +2145,12 @@ local TAB_DEFS = {
 }
 local currentTab = "Combat"
 local sideButtons = {}
-local topButtons = {}
 
 -- OV-X logo pinned on top of the rail
 do
 	local sidebarLogo = makeLogo(sidebar, 30, 3)
 	sidebarLogo.Position = UDim2.fromOffset((SIDEBAR_W - 30) / 2, 14)
 end
-new("TextLabel", {
-	Parent = sidebar,
-	AnchorPoint = Vector2.new(0.5, 1),
-	Position = UDim2.new(0.5, 0, 1, -12),
-	Size = UDim2.fromOffset(60, 14),
-	BackgroundTransparency = 1,
-	Text = "O V - X",
-	TextColor3 = Color3.fromRGB(84, 84, 84),
-	FontFace = Font.new("rbxasset://fonts/families/RobotoMono.json", Enum.FontWeight.Bold),
-	TextSize = 10,
-	TextXAlignment = Enum.TextXAlignment.Center,
-	ZIndex = 2,
-})
 
 local function animatePageIn(page)
 	local regs = {}
@@ -2136,53 +2192,39 @@ local function selectTab(name)
 end
 
 do
-	local function buildTabButton(def, index, parent, horizontal)
+	local function buildTabButton(def, slot)
+	local pinned = def.name == "Settings"
 	local cellProps = {
 		Name = def.name,
-		Parent = parent,
+		Parent = sidebar,
+		Size = UDim2.new(1, 0, 0, 64),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Text = "",
 		AutoButtonColor = false,
-		LayoutOrder = index,
+		LayoutOrder = slot,
 	}
-	if horizontal then
-		cellProps.Position = UDim2.fromOffset(6 + (index - 1) * 36, 2)
-		cellProps.Size = UDim2.fromOffset(32, 30)
-		cellProps.ZIndex = 5
+	if pinned then
+		cellProps.AnchorPoint = Vector2.new(0, 1)
+		cellProps.Position = UDim2.new(0, 0, 1, -14)
 	else
-		cellProps.Size = UDim2.new(1, 0, 0, 64)
-		cellProps.Position = UDim2.fromOffset(0, 58 + (index - 1) * 64)
+		cellProps.Position = UDim2.fromOffset(0, 54 + (slot - 1) * 62)
 	end
 	local cell = new("TextButton", cellProps)
-	local bar
-	if horizontal then
-		bar = new("Frame", {
-			Parent = cell,
-			AnchorPoint = Vector2.new(0.5, 1),
-			Position = UDim2.new(0.5, 0, 1, 1),
-			Size = UDim2.new(0, 0, 0, 3),
-			BackgroundColor3 = ACCENT,
-			BorderSizePixel = 0,
-			Visible = false,
-			ZIndex = 5,
-		})
-	else
-		bar = new("Frame", {
-			Parent = cell,
-			Position = UDim2.fromOffset(0, 9),
-			Size = UDim2.new(0, 3, 0, 46),
-			BackgroundColor3 = ACCENT,
-			BorderSizePixel = 0,
-			Visible = false,
-		})
-	end
+	local bar = new("Frame", {
+		Parent = cell,
+		Position = UDim2.fromOffset(0, 9),
+		Size = UDim2.new(0, 3, 0, 46),
+		BackgroundColor3 = ACCENT,
+		BorderSizePixel = 0,
+		Visible = false,
+	})
 	reg(bar, "accent")
 	local glow = new("ImageLabel", {
 		Parent = cell,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.fromOffset(horizontal and 30 or 62, horizontal and 30 or 62),
+		Size = UDim2.fromOffset(62, 62),
 		BackgroundTransparency = 1,
 		Image = def.icon,
 		ImageColor3 = ACCENT,
@@ -2195,12 +2237,12 @@ do
 		Parent = cell,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.fromOffset(horizontal and 19 or 44, horizontal and 19 or 44),
+		Size = UDim2.fromOffset(44, 44),
 		BackgroundTransparency = 1,
 		Image = def.icon,
 		ImageColor3 = ICON_OFF,
 		ScaleType = Enum.ScaleType.Fit,
-		ZIndex = horizontal and 5 or 3,
+		ZIndex = 3,
 	})
 	local iconScale = new("UIScale", { Parent = icon, Scale = 1 })
 	cell.MouseEnter:Connect(function()
@@ -2218,26 +2260,23 @@ do
 	cell.MouseButton1Click:Connect(function()
 		selectTab(def.name)
 	end)
-	if horizontal then
-		topButtons[#topButtons + 1] = cell
-	end
 	sideButtons[def.name] = {
 		cell = cell,
 		icon = icon,
 		bar = bar,
 		glow = glow,
 		scale = iconScale,
-		barZero = horizontal and UDim2.new(0, 0, 0, 3) or UDim2.new(0, 3, 0, 0),
-		barFull = horizontal and UDim2.new(0, 24, 0, 3) or UDim2.new(0, 3, 0, 46),
+		barZero = UDim2.new(0, 3, 0, 0),
+		barFull = UDim2.new(0, 3, 0, 46),
 	}
 end
-	local topIndex = 0
+	local slot = 0
 	for _, def in ipairs(TAB_DEFS) do
 		if def.name == "Settings" then
-			buildTabButton(def, 1, sidebar, false)
+			buildTabButton(def, 1) -- pinned to the rail bottom, slot unused
 		else
-			topIndex = topIndex + 1
-			buildTabButton(def, topIndex, caption, true)
+			slot = slot + 1
+			buildTabButton(def, slot)
 		end
 	end
 end
@@ -2299,21 +2338,11 @@ syncThemeFont()
 local draggingWindow = false
 local dragOrigin, windowOrigin
 caption.InputBegan:Connect(function(input)
-	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-		return
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingWindow = true
+		dragOrigin = input.Position
+		windowOrigin = outline.Position
 	end
-	-- don't hijack presses that land on the top tab buttons
-	for _, btn in ipairs(topButtons) do
-		local p = btn.AbsolutePosition
-		local sz = btn.AbsoluteSize
-		local pos = input.Position
-		if pos.X >= p.X and pos.X <= p.X + sz.X and pos.Y >= p.Y and pos.Y <= p.Y + sz.Y then
-			return
-		end
-	end
-	draggingWindow = true
-	dragOrigin = input.Position
-	windowOrigin = outline.Position
 end)
 trackConnection(UserInputService.InputChanged:Connect(function(input)
 	if not draggingWindow then
