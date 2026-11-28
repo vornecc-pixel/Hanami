@@ -12839,7 +12839,9 @@ end)()
 		-- never eat a triple filtergc scan while you're not using them
 		if toolNow ~= lastTool then
 			lastTool = toolNow
-			if active then
+			-- rate-limit: one re-equip scan per 2 s max — on a 3 GB heap every
+			-- scan is a multi-second stall, swap-spam must not queue them up
+			if active and os.clock() - lastFind > 2 then
 				refindBudgeted()
 			end
 		end
