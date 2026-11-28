@@ -941,7 +941,7 @@ local cursor = new("Frame", {
 	Parent = screenGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.fromOffset(-300, -300),
-	Size = UDim2.fromOffset(48, 48),
+	Size = UDim2.fromOffset(64, 64),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
@@ -958,29 +958,18 @@ local cursorSpin = new("Frame", {
 	BorderSizePixel = 0,
 	ZIndex = 60,
 })
-local halo = new("Frame", {
-	Parent = cursorSpin,
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.fromOffset(40, 40),
-	BackgroundColor3 = Color3.fromRGB(120, 12, 12),
-	BackgroundTransparency = 0.78,
-	BorderSizePixel = 0,
-	ZIndex = 60,
-})
-new("UICorner", { Parent = halo, CornerRadius = UDim.new(1, 0) })
-local orbit = new("Frame", {
-	Parent = cursorSpin,
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.fromOffset(44, 44),
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	ZIndex = 60,
-})
-new("UICorner", { Parent = orbit, CornerRadius = UDim.new(1, 0) })
-new("UIStroke", { Parent = orbit, Color = Color3.fromRGB(255, 96, 96), Thickness = 1, Transparency = 0.5 })
--- three prongs: stadium shards carrying the blood gradient (vertical claw look)
+-- three prongs: bright flat-red stadium shards (the uploaded claw, vector)
+local function clawGradient(instance)
+	return new("UIGradient", {
+		Parent = instance,
+		Rotation = 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 82, 58)),
+			ColorSequenceKeypoint.new(0.4, Color3.fromRGB(240, 14, 12)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(158, 2, 2)),
+		}),
+	})
+end
 local function shard(w, len, rot, ox, oy)
 	local sh = new("Frame", {
 		Parent = cursorSpin,
@@ -988,21 +977,21 @@ local function shard(w, len, rot, ox, oy)
 		Position = UDim2.new(0.5, ox, 0.5, oy),
 		Size = UDim2.fromOffset(w, len),
 		Rotation = rot,
-		BackgroundColor3 = Color3.fromRGB(214, 44, 44),
+		BackgroundColor3 = Color3.fromRGB(240, 14, 12),
 		BorderSizePixel = 0,
 		ZIndex = 61,
 	})
 	new("UICorner", { Parent = sh, CornerRadius = UDim.new(1, 0) })
-	makeBloodGradient(sh, 90)
-	new("UIStroke", { Parent = sh, Color = Color3.fromRGB(20, 2, 2), Thickness = 1, Transparency = 0.2 })
+	clawGradient(sh)
+	new("UIStroke", { Parent = sh, Color = Color3.fromRGB(74, 0, 0), Thickness = 1.25, Transparency = 0.1 })
 	return sh
 end
 local hub = new("Frame", {
 	Parent = cursorSpin,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 1),
-	Size = UDim2.fromOffset(6, 6),
-	BackgroundColor3 = Color3.fromRGB(255, 138, 138),
+	Size = UDim2.fromOffset(7, 7),
+	BackgroundColor3 = Color3.fromRGB(255, 92, 92),
 	BorderSizePixel = 0,
 	ZIndex = 62,
 })
@@ -1454,29 +1443,39 @@ AwAAAAAAAAAAAAAAAAAAAAAAAAAA
 			editable:DrawPixels(Vector2.new(0, 0), Vector2.new(CURSOR_W, CURSOR_H), buf)
 		end)
 		if not ok3 then
-			return nil
+			pcall(function()
+				local buf = buffer.create(#bytes)
+				for i = 1, #bytes do
+					buffer.writeu8(buf, i - 1, bytes[i])
+				end
+				editable:DrawPixels(Vector2.new(CURSOR_W, CURSOR_H), Vector2.new(0, 0), buf)
+			end)
 		end
 		local ok4, sample = pcall(function()
 			return editable:ReadPixels(Vector2.new(0, 0), Vector2.new(CURSOR_W, CURSOR_H))
 		end)
-		if not ok4 or type(sample) ~= "buffer" then
-			return nil
-		end
-		local landed = false
-		pcall(function()
-			for i = 0, buffer.len(sample) - 1 do
-				if buffer.readu8(sample, i) ~= 0 then
-					landed = true
-					break
+		if ok4 and type(sample) == "buffer" then
+			-- only a positively all-zero read rejects the bake; an unavailable
+			-- ReadPixels keeps it (DrawPixels already validated no error)
+			local landed = false
+			pcall(function()
+				for i = 0, buffer.len(sample) - 1 do
+					if buffer.readu8(sample, i) ~= 0 then
+						landed = true
+						break
+					end
 				end
+			end)
+			if not landed then
+				return nil
 			end
-		end)
-		return landed and editable or nil
+		end
+		return editable
 	end
 	local vectorParts = {}
-	vectorParts[#vectorParts + 1] = shard(9, 21, 0, 0, -6)
-	vectorParts[#vectorParts + 1] = shard(9, 17, -36, -10, 6)
-	vectorParts[#vectorParts + 1] = shard(9, 17, 36, 10, 6)
+	vectorParts[#vectorParts + 1] = shard(12, 28, 0, 0, -9)
+	vectorParts[#vectorParts + 1] = shard(11, 24, -40, -14, 8)
+	vectorParts[#vectorParts + 1] = shard(11, 24, 40, 14, 8)
 	local baked = bakeCursorImage()
 	if baked then
 		local glyph = new("ImageLabel", {
@@ -1484,7 +1483,7 @@ AwAAAAAAAAAAAAAAAAAAAAAAAAAA
 			Parent = cursorSpin,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.new(0.5, 0, 0.5, 0),
-			Size = UDim2.fromOffset(46, 40),
+			Size = UDim2.fromOffset(56, 49),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			ZIndex = 61,
@@ -1546,6 +1545,12 @@ do
 	end)
 	if cursorRun and cursorRun.Heartbeat then
 		trackConnection(cursorRun.Heartbeat:Connect(function()
+			-- first-person camera scripts re-lock the mouse constantly; keep it free
+			pcall(function()
+				if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+					UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+				end
+			end)
 			if not cursor.Visible then
 				return
 			end
