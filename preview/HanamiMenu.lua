@@ -1833,6 +1833,31 @@ local function applyBeltLayout()
 end
 -- ─── staff panel (left edge) ──────────────────────────────────────────────
 local STAFF_ROWS = 4
+-- ─── shared drag for the HUD panels (header handles only) ───────────────────
+local hudDrag = nil
+local function makeHudDraggable(gui, handle, onRest)
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			hudDrag = { gui = gui, from = input.Position, origin = gui.Position, onRest = onRest }
+		end
+	end)
+end
+trackConnection(UserInputService.InputChanged:Connect(function(input)
+	if not hudDrag then return end
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+	local origin = hudDrag.origin
+	local delta = input.Position - hudDrag.from
+	hudDrag.gui.Position = UDim2.new(origin.X.Scale, origin.X.Offset + delta.X, origin.Y.Scale, origin.Y.Offset + delta.Y)
+end))
+trackConnection(UserInputService.InputEnded:Connect(function(input)
+	if not hudDrag then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		local st = hudDrag
+		hudDrag = nil
+		if st.onRest then st.onRest(st.gui.Position) end
+	end
+end))
+
 local staffPanel, staffPanelInner
 staffPanel = new("Frame", {
 	Parent = screenGui,
@@ -1847,7 +1872,7 @@ staffPanelInner = new("Frame", {
 	BackgroundColor3 = BODY, BackgroundTransparency = 0.28,
 	BorderSizePixel = 0, ZIndex = hudLayer0,
 })
-new("Frame", {
+local staffHeader = new("Frame", {
 	Parent = staffPanelInner, Size = UDim2.new(1, 0, 0, 22),
 	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
 	BackgroundTransparency = 0.93, BorderSizePixel = 0, ZIndex = hudLayer0,
@@ -1921,7 +1946,7 @@ invPanelInner = new("Frame", {
 	BackgroundColor3 = BODY, BackgroundTransparency = 0.28,
 	BorderSizePixel = 0, ZIndex = hudLayer0,
 })
-new("Frame", {
+local invHeader = new("Frame", {
 	Parent = invPanelInner, Size = UDim2.new(1, 0, 0, 22),
 	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
 	BackgroundTransparency = 0.93, BorderSizePixel = 0, ZIndex = hudLayer0,
@@ -2069,6 +2094,7 @@ end
 local CARD_REST = 76
 local CARD_OFF  = CARD_REST - 8
 local CARD_W, CARD_H = 420, 222
+local cardRestPos = UDim2.new(0.5, 0, 0, CARD_REST) -- dragged rest position (updated by makeHudDraggable)
 
 local card = new("CanvasGroup", {
 	Parent = screenGui,
@@ -2442,12 +2468,15 @@ local function skeletonLines(c)
 end
 
 local lastEspAt = 0
+local espFrame = 0
 local function renderESP()
-	-- the layer redraws at 30 Hz; property writes are diffed so a static
+	-- the layer redraws at 25 Hz; property writes are diffed so a static
 	-- frame costs nothing but the projection maths
 	local now = os.clock()
-	if now - lastEspAt < 0.033 then return end
+	if now - lastEspAt < 0.04 then return end
 	lastEspAt = now
+	espFrame = espFrame + 1
+	local skelDue = (espFrame % 2) == 0 -- skeleton at 12.5 Hz
 
 	local anyEsp = Flags.esp_boxes or Flags.esp_chams or Flags.esp_skeleton
 		or Flags.esp_view_angle or Flags.esp_offscreen_arrows or Flags.esp_tracers
@@ -2507,7 +2536,7 @@ local function renderESP()
 						local vc = visCache[p]
 						if not head then
 							visible = false
-						elseif not vc or (now - vc.at) > 0.25 then
+						elseif not vc or (now - vc.at) > 0.35 then
 							visible = losVisible(c, head.Position)
 							visCache[p] = { v = visible, at = now }
 						else
@@ -2665,8 +2694,8 @@ local function renderESP()
 								end
 							end
 
-							if onScreen and dist <= 1600 then
-								if skelOn then
+							if onScreen and dist <= 1200 then
+								if skelOn and skelDue then
 									for _, seg in ipairs(skeletonLines(c)) do
 										if usedLine >= LINE_POOL then break end
 										local a = cam:WorldToViewportPoint(seg.a.Position)
@@ -3114,8 +3143,8 @@ if RunServiceE and RunServiceE.RenderStepped then
 			if not shown then
 				shown = true
 				card.GroupTransparency = 1
-				card.Position = UDim2.new(0.5, 0, 0, CARD_OFF)
-				tween(card, { GroupTransparency = 0, Position = UDim2.new(0.5, 0, 0, CARD_REST) }, 0.18, Enum.EasingStyle.Quad)
+				card.Position = UDim2.new(cardRestPos.X.Scale, cardRestPos.X.Offset, cardRestPos.Y.Scale, cardRestPos.Y.Offset - (CARD_REST - CARD_OFF))
+				tween(card, { GroupTransparency = 0, Position = cardRestPos }, 0.18, Enum.EasingStyle.Quad)
 			end
 
 			setText(tName, targetName(model))
@@ -3256,6 +3285,21 @@ if RunServiceE and RunServiceE.RenderStepped then
 		end
 	end))
 end
+-- draggable HUD panels (header strips; the card's rest spot survives hide/show)
+local cardHandle = new("Frame", {
+	Parent = card,
+	Size = UDim2.new(1, 0, 0, 24),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = hudLayer0 + 5,
+	Active = true,
+})
+makeHudDraggable(card, cardHandle, function(pos)
+	cardRestPos = pos
+end)
+makeHudDraggable(staffPanel, staffHeader)
+makeHudDraggable(invPanel, invHeader)
+
 -- ─── export for the menu's Item Finder section + small debug surface ────────
 HanamiFinder.search = runFinder
 HanamiFinder.results = function() return finderResults end
