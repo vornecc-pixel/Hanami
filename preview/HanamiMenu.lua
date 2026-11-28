@@ -491,6 +491,7 @@ local DEFAULTS = {
 	hide_game_belt = false,
 	hide_game_hud = false,
 	hide_top_bar = false,
+	hotbar_mirror = true,     -- our 7-slot bottom bar (visibility + press-through)
 	hotbar_scale = 1.25,     -- x multiplier on slot size
 	hotbar_lift = 0,         -- px the hotbar rides above the bottom edge
 	game_ui_scale = 1.0,     -- scales the game's inventory layout UIScale
@@ -1796,6 +1797,7 @@ for i = 1, SLOTS do
 		Text = "", AutoButtonColor = false, ZIndex = hudLayer0,
 	})
 	btn.MouseButton1Click:Connect(function()
+		if Flags.hotbar_mirror == false then return end
 		local d = slotCache[i]
 		if d and d.node then
 			pcall(function() firesignal(d.node.MouseButton1Click) end)
@@ -2942,6 +2944,11 @@ local function readSlot(i)
 	return d
 end
 local function renderBelt()
+	if Flags.hotbar_mirror == false then
+		pcall(applyHotbarMirror) -- keep the bar hard-hidden while disabled
+		return
+	end
+	pcall(applyHotbarMirror) -- flag flipped back on via config load mid-run
 	for i = 1, SLOTS do
 		local d = i <= BELT_SLOTS and readSlot(i) or nil
 		slotCache[i] = d
@@ -2981,6 +2988,12 @@ local function applyBeltVisibility()
 	if not belt then return end
 	local want = not Flags.hide_game_belt
 	if belt.Visible ~= want then belt.Visible = want end
+end
+-- our hotbar mirror: its own visibility, independent from hide_game_belt
+local function applyHotbarMirror()
+	local want = Flags.hotbar_mirror ~= false
+	if trough.Visible ~= want then trough.Visible = want end
+	if strip.Visible ~= want then strip.Visible = want end
 end
 
 -- ─── game HUD chrome (kill feed, status, key hints, top bar, UI scale) ─────
@@ -3059,6 +3072,7 @@ local function applyHudFlags()
 	end
 	pcall(applyBeltLayout)
 	pcall(applyBeltVisibility)
+	pcall(applyHotbarMirror)
 	pcall(applyGameHud)
 end
 syncs[#syncs + 1] = applyHudFlags
@@ -3310,6 +3324,7 @@ if RunServiceE and RunServiceE.RenderStepped then
 		if beltClock >= 1 then
 			beltClock = 0
 			pcall(applyBeltVisibility)
+			pcall(applyHotbarMirror)
 			if Flags.hide_game_hud or Flags.hide_top_bar or (tonumber(Flags.game_ui_scale) or 1) ~= 1 then
 				pcall(applyGameHud)
 			end
@@ -4707,6 +4722,7 @@ do
 	makeToggle(s1, "Spider", "spider")
 
 	local hudSec = makeSection(colL, "Game HUD")
+	makeToggle(hudSec, "Hotbar mirror", "hotbar_mirror")
 	makeToggle(hudSec, "Hide game belt", "hide_game_belt")
 	makeToggle(hudSec, "Hide game HUD", "hide_game_hud")
 	makeToggle(hudSec, "Hide top bar", "hide_top_bar")
