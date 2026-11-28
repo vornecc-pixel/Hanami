@@ -1380,6 +1380,8 @@ local char, hum
 local lastHp = 100
 local flash = 0
 local shown = false
+local invShown = false
+local invRestPos = UDim2.new(1, -14, 0, 392) -- dragged rest position of the inventory panel
 local forced, pinned
 local currentModel, currentPlr
 local lastInvPlr, lastInvAt = nil, 0
@@ -2103,6 +2105,7 @@ local card = new("CanvasGroup", {
 	Size = UDim2.fromOffset(CARD_W, CARD_H),
 	BackgroundColor3 = BODY, BackgroundTransparency = 0.28,
 	GroupTransparency = 1, BorderSizePixel = 0, ZIndex = hudLayer0,
+	Visible = false,
 })
 new("UIStroke", {
 	Parent = card, Color = OUTLINE, Thickness = 1, Transparency = 0,
@@ -3048,6 +3051,11 @@ local function applyHudFlags()
 	if not Flags.target_info_viewer then
 		shown = false
 		pcall(function() card.GroupTransparency = 1 end)
+		pcall(function() card.Visible = false end)
+	end
+	if not Flags.inventory_viewer then
+		invShown = false
+		pcall(function() invPanel.Visible = false end)
 	end
 	pcall(applyBeltLayout)
 	pcall(applyBeltVisibility)
@@ -3142,6 +3150,8 @@ if RunServiceE and RunServiceE.RenderStepped then
 			local cam = workspace.CurrentCamera
 			if not shown then
 				shown = true
+				card.GroupTransparency = 1
+				card.Visible = true
 				card.GroupTransparency = 1
 				card.Position = UDim2.new(cardRestPos.X.Scale, cardRestPos.X.Offset, cardRestPos.Y.Scale, cardRestPos.Y.Offset - (CARD_REST - CARD_OFF))
 				tween(card, { GroupTransparency = 0, Position = cardRestPos }, 0.18, Enum.EasingStyle.Quad)
@@ -3244,16 +3254,37 @@ if RunServiceE and RunServiceE.RenderStepped then
 			accentBar.BackgroundTransparency = 0.25 + 0.35 * math.sin(os.clock() * 6)
 		elseif shown then
 			shown = false
-			tween(card, { GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0, CARD_OFF) }, 0.12, Enum.EasingStyle.Quad)
+			tween(card, { GroupTransparency = 1, Position = UDim2.new(cardRestPos.X.Scale, cardRestPos.X.Offset, cardRestPos.Y.Scale, cardRestPos.Y.Offset - (CARD_REST - CARD_OFF)) }, 0.12, Enum.EasingStyle.Quad)
+			task.delay(0.15, function()
+				if not shown then
+					pcall(function() card.Visible = false end)
+				end
+			end)
 		end
 
 		renderESP()
 
 		-- inventory, 4 Hz
+		local invWant = Flags.inventory_viewer == true and currentPlr ~= nil
+		if invWant and not invShown then
+			invShown = true
+			invPanel.Visible = true
+			invPanel.Position = UDim2.new(1, INV_W + 30, invRestPos.Y.Scale, invRestPos.Y.Offset)
+			tween(invPanel, { Position = invRestPos }, 0.16, Enum.EasingStyle.Quad)
+		elseif not invWant and invShown then
+			invShown = false
+			tween(invPanel, { Position = UDim2.new(1, INV_W + 30, invRestPos.Y.Scale, invRestPos.Y.Offset) }, 0.16, Enum.EasingStyle.Quad)
+			task.delay(0.2, function()
+				if not invShown then
+					pcall(function() invPanel.Visible = false end)
+				end
+			end)
+		end
+
 		invClockTick = invClockTick + dt
 		if invClockTick >= 0.25 then
 			invClockTick = 0
-			if Flags.inventory_viewer then
+			if invWant then
 				updateInventory(invPlr, false)
 			end
 		end
@@ -3298,7 +3329,9 @@ makeHudDraggable(card, cardHandle, function(pos)
 	cardRestPos = pos
 end)
 makeHudDraggable(staffPanel, staffHeader)
-makeHudDraggable(invPanel, invHeader)
+makeHudDraggable(invPanel, invHeader, function(pos)
+	invRestPos = pos
+end)
 
 -- ─── export for the menu's Item Finder section + small debug surface ────────
 HanamiFinder.search = runFinder
