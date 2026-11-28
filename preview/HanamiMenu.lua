@@ -472,9 +472,8 @@ local DEFAULTS = {
 	hit_marker_enabled = true,
 	menu_scale = 1,
 	notify_scale = 1,
-	hit_marker_width = 284,
-	hit_marker_height = 40,
-	hit_marker_length = 11,
+	hit_marker_width = 420,
+	hit_marker_height = 15,
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
@@ -1516,7 +1515,7 @@ local function showUnloaded()
 end
 
 -- disable every feature flag (menu/system flags keep their state)
-local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true, hit_marker_length = true }
+local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true }
 local function disableAllFeatures()
 	local count = 0
 	for name, default in pairs(DEFAULTS) do
@@ -1535,7 +1534,7 @@ do
 	Parent = screenGui,
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(0.975, 0, 0, 46),
-	Size = UDim2.fromOffset(clamp(tonumber(Flags.hit_marker_width) or 284, 200, 420), clamp(tonumber(Flags.hit_marker_height) or 40, 30, 64)),
+	Size = UDim2.fromOffset(clamp(tonumber(Flags.hit_marker_width) or 420, 200, 420), clamp(tonumber(Flags.hit_marker_height) or 15, 15, 64)),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
@@ -1602,7 +1601,7 @@ do
 		return new("TextLabel", {
 			Parent = textRow,
 			LayoutOrder = order,
-			Size = UDim2.new(width, 0, 0, 20),
+			Size = UDim2.new(width, 0, 1, 0),
 			BackgroundTransparency = 1,
 			Text = text,
 			TextColor3 = color,
@@ -1649,10 +1648,10 @@ do
 		return name, HIT_PARTS[math.random(1, #HIT_PARTS)], math.random(15, 95)
 	end
 	local function applyHitMarkerSize()
-		local barLen = clamp(tonumber(Flags.hit_marker_length) or 11, 6, 20)
+		local barLen = 11 -- fixed X-flash arm length
 		hitMarker.Size = UDim2.fromOffset(
-			clamp(tonumber(Flags.hit_marker_width) or 284, 200, 420),
-			clamp(tonumber(Flags.hit_marker_height) or 40, 30, 64))
+			clamp(tonumber(Flags.hit_marker_width) or 420, 200, 420),
+			clamp(tonumber(Flags.hit_marker_height) or 15, 15, 64))
 		local d = (2 + barLen / 2) * 0.7071 -- fixed inner gap, arms grow outward
 		for _, entry in ipairs(hitBars) do
 			entry.bar.Size = UDim2.fromOffset(barLen, 2)
@@ -2334,8 +2333,7 @@ do
 	local hitmarkers = makeSection(colR, "Hit markers")
 	makeToggle(hitmarkers, "Hit markers", "hit_marker_enabled")
 	makeSlider(hitmarkers, "Hit marker width", "hit_marker_width", 200, 420, 10, "px")
-	makeSlider(hitmarkers, "Hit marker height", "hit_marker_height", 30, 64, 2, "px")
-	makeSlider(hitmarkers, "Hit marker length", "hit_marker_length", 6, 20, 1, "px")
+	makeSlider(hitmarkers, "Hit marker height", "hit_marker_height", 15, 64, 1, "px")
 	makeButton(hitmarkers, "Test hit marker", function()
 		Hanami.HitMarker(true)
 	end)
