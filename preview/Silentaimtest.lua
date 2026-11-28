@@ -1,0 +1,794 @@
+--[[ Silentaimtest.lua — instrumented silent-aim testbed
+
+WHAT THIS IS
+  A standalone diagnostic copy of Hanami's silent aim. Same hooks, same
+  math — but every step shouts. Load it instead of (or as) silent aim and
+  iterate until hits are perfect, using the counters top-left of the screen
+  and the [SATest] lines in the developer console.
+
+HOW TO USE
+  1. Toggle Hanami's Silent Aim OFF first — two copies both rewriting the
+     same Fire packet will double-redirect and corrupt the claim id wiring.
+  2. Execute this file once.
+  3. Every Fire we redirect prints: origin, live target, solved direction,
+     distance, flight time, claim id.
+  4. Every Hit we send prints: claim id, travel delay, part.
+  5. Every server HitMarker("head"|"body") prints and increments the marker
+     counter. `shots - markers` is the failure rate estimate ("silent").
+  6. The game's own duplicate Hit for a redirected shot is dropped to avoid
+     double claims (same mechanism as OVX/Hanami).
+
+READOUT (top-left panel)
+  SA on/off · mode · g (auto / flat-0) · claim timing · range override ·
+  bow bend · lead · LOCK (name, bone, distance) or NO LOCK ·
+  shots fired · markers received · silent estimate · last shot stats.
+
+KEYS (when no text box is focused)
+  F1  toggle this panel        F5  cycle lead (0 / .5 / 1 / 1.5)
+  F6  toggle silent aim        F8  cycle claim mode (flight / instant / fixed 0.15)
+  F7  flat-fire g=0 <-> auto   F9  toggle Range override (forces tool Range=100000)
+  F10 toggle bow bend path
+
+EVERYTHING ELSE via the console, e.g.:
+  SATest.set("mode", "vault")   -- claim id source: "snap" a[4].id (default) | "vault" a[3] seed
+  SATest.set("bone", "Head")    -- Head | HumanoidRootPart | UpperTorso ...
+  SATest.set("fov", 120)        -- px radius from screen centre
+  SATest.set("maxDist", 0)      -- studs; 0 = unlimited
+  SATest.set("npc", true)       -- also lock GunRange dummies / Sleepers / Scientists
+  SATest.set("visibleOnly", false) -- true = only lock when the part is on clear LOS
+  SATest.set("teamCheck", true) -- skip teammates
+  SATest.unload()               -- stop, restore Range attrs, remove panel
+
+FAILURE GUIDE
+  * Fire logs appear, no damage, no HitMarker ever:
+      - claim id mode wrong    -> try SATest.set("mode", "vault")
+      - flat server raycasts   -> F7 (flat-fire g=0), long-range hit should land
+      - server re-sims gravity -> F7 OFF, shots only land at short range
+      - out of gun's range     -> F9 must be ON (Range override); check the
+                                  panel shows range:ON and no "Range raise failed"
+      - target behind cover    -> the part must be consistent with origin+dir;
+                                  clear LOS shots are the baseline test
+  * Hits land but sound/no marker: HitMarker is server->client, you cannot
+    call it — count its absence vs presence instead of calling it.
+  * Markers arrive instantly for far targets: claim fired before the bullet
+    "lands" -> set F8 claim mode to "flight".
+
+GROUNDED IN (do not "improve" past these)
+  * FirearmsClient decompile: Fire(origin, direction, seedNo, claim{id,t});
+    projectile sim is a constant-gravity exact parabola (v += g*dt; no drag);
+    Hit is the client's own claim channel; HitMarker is server->client.
+  * OVX gun SA: rewrite a[2] only, keep origin/seedNo/claim, suppress the
+    game's duplicate Hit, fire Hit after travel time.
+  * OVX bow SA: bend shared.HeldViewCFrame (packet + local sim share it);
+    NEVER rewrite the bow packet.
+]]
+
+----------------------------------------------------------------------
+-- bootstrap / double-load guard
+----------------------------------------------------------------------
+local SA, FORMER = nil, _G.SATest
+if FORMER and FORMER.active then pcall(FORMER.unload) end
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local lp = Players.LocalPlayer
+
+local V3 = Vector3.new
+local function log(fmt, ...)
+	local ok, s = pcall(string.format, fmt, ...)
+	print("[SATest] " .. (ok and s or tostring(fmt)))
+	if SA and SA.pushLog then SA.pushLog(ok and s or tostring(fmt)) end
+end
+
+----------------------------------------------------------------------
+-- configuration (console-settable via SATest.set)
+----------------------------------------------------------------------
+SA = {
+	active = true,
+	enabled = true,
+	mode = "snap",          -- "snap" => quote Fire a[4].id; "vault" => quote Fire a[3]
+	lead = 1.0,             -- lead multiplier (velocity x time-of-flight), 0 = direct
+	flatFire = false,       -- true => solve with g = 0 (straight-line); false => tool gravity
+	claim = "flight",       -- "flight" => solved flight time; "instant" => same frame; "fixed" => 0.15s
+	rangeOverride = true,   -- force held gun Range attr = 100000 (client-side, restored on unload)
+	bow = false,            -- bend HeldViewCFrame for bows (snap mode only)
+	bowInstant = false,     -- on arrow arrival, send our own BowHit claim (opts into the risky path)
+	bone = "Head",          -- preferred bone; falls back to HumanoidRootPart
+	fov = 120,              -- px radius from screen centre
+	maxDist = 0,            -- studs; 0 = unlimited
+	teamCheck = true,
+	npc = true,             -- lock GunRange dummies / Sleepers / Scientists
+	visibleOnly = false,    -- true => require clear LOS to the bone
+	hud = true,             -- panel + Drawing helpers
+
+	-- diagnostics
+	shots = 0,
+	markers = 0,
+	suppressed = 0,
+	skippedNoPart = 0,
+	lastFire = nil,         -- { dist, flight, claimId, mode, t, bone, name }
+	logBuf = {},
+}
+SA.pushLog = function(s)
+	local b = SA.logBuf
+	b[#b + 1] = s
+	if #b > 4 then table.remove(b, 1) end
+end
+
+----------------------------------------------------------------------
+-- math (exact parabola — the game's sim has no drag)
+----------------------------------------------------------------------
+local function solveArc(eye, target, s, g)
+	local disp = target - eye
+	local flat = V3(disp.X, 0, disp.Z)
+	local dh = flat.Magnitude
+	if g <= 1e-6 then
+		local d = disp.Magnitude
+		if d < 1e-3 then return nil, nil end
+		return disp.Unit, d / math.max(s, 1e-6)
+	end
+	if dh < 1e-3 then
+		return (disp.Magnitude > 1e-3 and disp.Unit) or nil, nil
+	end
+	local dy = disp.Y
+	local s2 = s * s
+	local root = s2 * s2 - g * (g * dh * dh + 2 * dy * s2)
+	if root < 0 then return nil, nil end
+	local angle = math.atan((s2 - math.sqrt(root)) / (g * dh))
+	local dir = (flat.Unit * math.cos(angle) + V3(0, 1, 0) * math.sin(angle)).Unit
+	return dir, dh / (s * math.cos(angle))
+end
+
+local function ballistic(eye, tgtPoint, speed, g, lead, vel)
+	local live = tgtPoint
+	local aim = live
+	local dir, flight = solveArc(eye, live, speed, g)
+	if not dir then return nil end
+	if lead > 0 and flight and flight > 0 and vel and V3(vel.X, 0, vel.Z).Magnitude > 0.1 then
+		local hv = V3(vel.X, 0, vel.Z)
+		for _ = 1, 2 do
+			local cand = live + hv * (flight * lead)
+			local nd, nf = solveArc(eye, cand, speed, g)
+			if not nd then break end
+			aim, dir, flight = cand, nd, nf
+		end
+	end
+	return dir, flight, aim
+end
+
+----------------------------------------------------------------------
+-- helpers
+----------------------------------------------------------------------
+local function sameTeam(player)
+	if player == lp then return true end
+	local mine, theirs = lp.Team, player.Team
+	if mine ~= nil and theirs ~= nil then return mine == theirs end
+	return false
+end
+
+local function screenCenter()
+	local cam = workspace and workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize
+	if vp then return Vector2.new(vp.X * 0.5, vp.Y * 0.5) end
+	return Vector2.new(0, 0)
+end
+
+local function proj(p)
+	local cam = workspace and workspace.CurrentCamera
+	if not cam then return nil end
+	local ok, sp, on = pcall(function() return cam:WorldToViewportPoint(p) end)
+	if ok and sp and on and sp.Z > 0 then return sp end
+	return nil
+end
+
+-- rolling velocity sampler (players + dummies with HRP)
+local velBuf = {}
+local function sampleVelocity(model)
+	if not model then return V3(0, 0, 0) end
+	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+	if not root then return V3(0, 0, 0) end
+	local key = tostring(model)
+	local now = os.clock()
+	local b = velBuf[key]
+	if not b then b = { samples = {}, lastPos = root.Position, lastT = now } velBuf[key] = b end
+	local dt = now - b.lastT
+	if dt > 0.005 then
+		local v = (root.Position - b.lastPos) / dt
+		local s = b.samples
+		s[#s + 1] = V3(v.X, v.Y, v.Z)
+		if #s > 4 then table.remove(s, 1) end
+		b.lastPos, b.lastT = root.Position, now
+	end
+	if #b.samples == 0 then return V3(0, 0, 0) end
+	local sum = V3(0, 0, 0)
+	for _, v in ipairs(b.samples) do sum = sum + v end
+	return sum / #b.samples
+end
+
+local DUMMY_NAMES = { Dummy50 = true, Dummy100 = true, Dummy150 = true, Dummy200 = true, Target = true, Dummy = true }
+local NPC_FOLDERS = { "Sleepers", "Scientists", "Animals" }
+local BONE_FALLBACKS = { "Head", "HumanoidRootPart", "UpperTorso", "Torso", "LowerTorso" }
+
+local rayParams
+do
+	local ok, rp = pcall(function() return RaycastParams.new() end)
+	if ok and rp then
+		pcall(function()
+			rp.FilterType = Enum.RaycastFilterType.Exclude
+			rp.IgnoreWater = true
+		end)
+		rayParams = rp
+	end
+end
+
+local function clearLOS(from, to, model)
+	if not rayParams then return true end
+	local ok, hit = pcall(function()
+		rayParams.FilterDescendantsInstances = { lp.Character }
+		return workspace:Raycast(from, to - from, rayParams)
+	end)
+	if not ok then return true end
+	if not hit then return true end
+	local h = hit.Instance
+	if h and model and (h == model or h:IsDescendantOf(model)) then return true end
+	return false
+end
+
+local locked = nil -- { part, point, model, name, bone }
+
+local function pickBone(model)
+	local order = { SA.bone }
+	for _, n in ipairs(BONE_FALLBACKS) do if n ~= SA.bone then order[#order + 1] = n end end
+	for _, n in ipairs(order) do
+		local p = model:FindFirstChild(n, true)
+		if p and p:IsA("BasePart") then return p, n end
+	end
+	return nil, nil
+end
+
+local function scan()
+	local cam = workspace and workspace.CurrentCamera
+	if not cam then locked = nil return end
+	local cross = screenCenter()
+	local fov = tonumber(SA.fov) or 120
+	local maxd = tonumber(SA.maxDist) or 0
+	local lhrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	local best, bestD = nil, fov
+	local function consider(model)
+		if not model or model == lp.Character then return end
+		local isDummy = model.Name ~= nil and DUMMY_NAMES[model.Name] == true
+		if not isDummy then
+			local okA, rd = pcall(function() return model:GetAttribute("RangeDummy") end)
+			if okA and rd == true then isDummy = true end
+		end
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		if isDummy then
+			if hum and hum.Health ~= nil and hum.Health <= 0 then return end
+		elseif not (hum and hum.Health and hum.Health > 0) then
+			return
+		end
+		local hrp = model:FindFirstChild("HumanoidRootPart")
+		if maxd > 0 and lhrp and hrp and (hrp.Position - lhrp.Position).Magnitude > maxd then return end
+		local part = pickBone(model)
+		if not part then return end
+		local sp = proj(part.Position)
+		if not sp then return end
+		local d = (Vector2.new(sp.X, sp.Y) - cross).Magnitude
+		if d > bestD then return end
+		bestD = d
+		best = { part = part, point = part.Position, model = model, name = model.Name, bone = part.Name }
+	end
+	local okP = pcall(function()
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl ~= lp and pl.Character and not (SA.teamCheck and sameTeam(pl)) then consider(pl.Character) end
+		end
+	end)
+	if SA.npc then
+		pcall(function()
+			for _, fname in ipairs(NPC_FOLDERS) do
+				local folder = workspace:FindFirstChild(fname)
+				if folder then for _, mdl in ipairs(folder:GetChildren()) do consider(mdl) end end
+			end
+			local gr = workspace:FindFirstChild("GunRange")
+			local dum = gr and gr:FindFirstChild("Dummies")
+			if dum then for _, mdl in ipairs(dum:GetChildren()) do consider(mdl) end end
+		end)
+	end
+	if best and SA.visibleOnly then
+		if not clearLOS(cam.CFrame.Position, best.part.Position, best.model) then best = nil end
+	end
+	locked = best
+end
+
+----------------------------------------------------------------------
+-- range override (client-side Range attr; restores on unload / toggle)
+----------------------------------------------------------------------
+local rangeOrig, rangeTool = {}, nil
+local function restoreRanges(except)
+	for tool, orig in pairs(rangeOrig) do
+		if tool ~= except then
+			pcall(function()
+				if orig == false then tool:SetAttribute("Range", nil) else tool:SetAttribute("Range", orig) end
+			end)
+			rangeOrig[tool] = nil
+		end
+	end
+	if rangeTool ~= except then rangeTool = nil end
+end
+
+----------------------------------------------------------------------
+-- remotes
+----------------------------------------------------------------------
+local FIRE_REMOTE, HIT_REMOTE
+local function refreshRemotes()
+	if FIRE_REMOTE and HIT_REMOTE then return true end
+	pcall(function()
+		local fr = RS:FindFirstChild("FirearmsRemotes")
+		local fire = fr and fr:FindFirstChild("Fire")
+		local hit = fr and fr:FindFirstChild("Hit")
+		if fire then FIRE_REMOTE = fire end
+		if hit then HIT_REMOTE = hit end
+	end)
+	return FIRE_REMOTE ~= nil and HIT_REMOTE ~= nil
+end
+
+local function serverTime()
+	local ok, t = pcall(function() return workspace:GetServerTimeNow() end)
+	if ok and type(t) == "number" then return t end
+	return os.clock()
+end
+
+local function gravityFor(tool)
+	if SA.flatFire then return 0 end
+	if tool then
+		local g = tonumber(tool:GetAttribute("BulletGravity"))
+		if g then return g end
+	end
+	return 60
+end
+local function speedFor(tool)
+	local s = tool and tonumber(tool:GetAttribute("BulletSpeed"))
+	if s and s > 1 then return s end
+	return 1000
+end
+
+-- solve aim for the current lock (shared by the hook and the bow path)
+local function aimSolve(fromPos, tgt, speed, g)
+	if not tgt then return nil end
+	local live = (tgt.part and tgt.part.Parent) and tgt.part.Position or tgt.point
+	local vel = sampleVelocity(tgt.model)
+	return ballistic(fromPos, live, speed, g, tonumber(SA.lead) or 0, vel)
+end
+
+----------------------------------------------------------------------
+-- the fire hook (__namecall on FirearmsRemotes.Fire)
+----------------------------------------------------------------------
+local saActive = true
+local pendingId, pendingPart, pendingPoint = nil, nil, nil
+local firingOwn = false
+local hookError = nil
+
+local function installHook()
+	if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" or type(getnamecallmethod) ~= "function" then
+		hookError = "hookmetamethod/newcclosure/getnamecallmethod missing"
+		log("HOOK FAILED: %s", hookError)
+		SA.enabled = false
+		return false
+	end
+	local hasCheck = type(checkcaller) == "function"
+
+	local function redirectFire(self, a) -- runs with notOurs == true
+		if not (saActive and SA.enabled) then return nil end
+		pcall(refreshRemotes)
+		if self ~= FIRE_REMOTE then return nil end
+		local tgt = locked
+		if not (tgt and typeof(a[1]) == "Vector3") then
+			log("no lock or origin not a Vector3 — passthrough")
+			return nil
+		end
+		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		local speed = speedFor(tool)
+		local g = gravityFor(tool)
+		local sDir, flightT, sAim = aimSolve(a[1], tgt, speed, g)
+
+		local claimId, aimPart, aimPoint
+		if SA.mode == "snap" then
+			-- Fire a[4] = { id = claimCount, t = t } — claims quote a[4].id
+			local claim = a[4]
+			claimId = typeof(claim) == "table" and type(claim.id) == "number" and claim.id or nil
+			aimPart = tgt.part
+			aimPoint = sAim or ((tgt.part and tgt.part.Parent) and tgt.part.Position) or tgt.point
+		else
+			-- vault: quote the seedNo (a[3]); skip packets whose origin sits on
+			-- the target point (vault's 1e-3 guard)
+			aimPart = tgt.part
+			if (a[1] - tgt.point).Magnitude > 1e-3 then
+				claimId = a[3]
+				aimPoint = sAim or tgt.point
+			end
+		end
+		if not aimPoint then return "passthrough" end
+		if type(claimId) ~= "number" then
+			log("locked target but NO claim id on Fire (a[4].id / a[3]) — passing through untouched")
+			return "passthrough"
+		end
+
+		a[2] = sDir or (aimPoint - a[1]).Unit
+		SA.shots = SA.shots + 1
+		SA.lastFire = {
+			dist = (aimPoint - a[1]).Magnitude, flight = flightT, claimId = claimId,
+			mode = SA.mode, bone = tgt.bone, name = tgt.name, t = os.clock(),
+		}
+		log("FIRE  %s  claim=%s  dist=%.0f  g=%.1f  flight=%s  bone=%s",
+			tgt.name or "?", tostring(claimId), (aimPoint - a[1]).Magnitude, g,
+			flightT and string.format("%.2fs", flightT) or "n/a", tostring(tgt.bone))
+		return "redirect", claimId, aimPart, aimPoint, flightT, speed
+	end
+
+	local ok, oldErr = pcall(function()
+		local old
+		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+			if firingOwn then return old(self, ...) end
+			local notOurs = not (hasCheck and checkcaller())
+			if notOurs and saActive and SA.enabled then
+				local method = getnamecallmethod()
+				if method == "FireServer" then
+					pcall(refreshRemotes)
+					if self == FIRE_REMOTE then
+						local a = { ... }
+						local action, claimId, aimPart, aimPoint, flightT, speed = redirectFire(self, a)
+						if action == "redirect" then
+							local ret = old(self, unpack(a))
+							pendingId, pendingPart, pendingPoint = claimId, aimPart, aimPoint
+							local delay = 0
+							if SA.claim == "flight" then
+								delay = flightT or ((aimPoint - a[1]).Magnitude / math.max(speed, 1e-6))
+							elseif SA.claim == "fixed" then
+								delay = 0.15
+							end
+							local claim, part, point = claimId, aimPart, aimPoint
+							task.delay(delay, function()
+								if not saActive then return end
+								firingOwn = true
+								local okHit, errHit = pcall(function()
+									HIT_REMOTE:FireServer(claim, 1, part, point, serverTime())
+								end)
+								firingOwn = false
+								if okHit then
+									log("HIT   claim=%s  part=%s  after %.2fs", tostring(claim), part and part.Name or "?", delay)
+								else
+									log("HIT   FAILED pcall: %s", tostring(errHit))
+								end
+							end)
+							return ret
+						end
+						-- no lock / no claim id / not ours: untouched packet
+					elseif self == HIT_REMOTE then
+						local a = { ... }
+						if not firingOwn and pendingId ~= nil and a[1] == pendingId then
+							pendingId = nil
+							SA.suppressed = SA.suppressed + 1
+							log("HIT   suppressed game's duplicate claim for id=%s", tostring(a[1]))
+							return
+						end
+					else
+						pendingId = nil
+						end
+				end
+			end
+			return old(self, ...)
+		end, "SATestHook"))
+	end)
+	if not ok then
+		hookError = tostring(oldErr)
+		log("HOOK FAILED: %s", hookError)
+		SA.enabled = false
+		return false
+	end
+	return true
+end
+
+
+----------------------------------------------------------------------
+-- HitMarker listener — the server's ACCEPT receipt (server->client)
+----------------------------------------------------------------------
+do
+	local hm = RS:FindFirstChild("FirearmsRemotes")
+	hm = hm and hm:FindFirstChild("HitMarker")
+	if hm and hm:IsA("RemoteEvent") then
+		hm.OnClientEvent:Connect(function(zone)
+			SA.markers = SA.markers + 1
+			log("MARKER zone=%s (server accepted the claim)", tostring(zone))
+		end)
+		log("HitMarker listener installed")
+	else
+		log("WARNING: FirearmsRemotes.HitMarker not found — silent-miss counter unavailable")
+	end
+end
+
+----------------------------------------------------------------------
+-- bow path (optional; bends HeldViewCFrame — never rewrites bow packets)
+----------------------------------------------------------------------
+local bowOrigHV, bowHVTarget, bowSpeed, bowGravity, bowHooked = nil, nil, nil, nil, false
+local function installBow()
+	if not (type(hookfunction) == "function" and type(newcclosure) == "function") then return false end
+	local sh = nil
+	pcall(function() if getrenv then sh = getrenv().shared else sh = shared end end)
+	if not sh then sh = shared end
+	local cur = sh and sh.HeldViewCFrame
+	if type(cur) ~= "function" then return false end
+	local ok, orig = pcall(function()
+		return hookfunction(cur, newcclosure(function(cf)
+			local fallback = bowOrigHV and bowOrigHV(cf) or nil
+			if not (saActive and SA.enabled and SA.bow and SA.mode == "snap") then return fallback end
+			local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+			local isBow = tool and (tool:GetAttribute("BowStyle") ~= nil
+				or tool.Name == "Hunting Bow" or tool.Name == "Compound Bow"
+				or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe")
+			if not isBow then return fallback end
+			if typeof(fallback) ~= "CFrame" then fallback = cf end
+			local tgt = locked
+			if not (tgt and tgt.part and tgt.part.Parent) then return fallback end
+			local speed = bowSpeed or (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 175
+			local g = bowGravity or (tool and tonumber(tool:GetAttribute("BulletGravity"))) or 60
+			local lead = tonumber(SA.lead) or 1
+			local dir = aimSolve(fallback.Position, tgt, speed, g)
+			if not dir then return fallback end
+			return CFrame.lookAt(fallback.Position, fallback.Position + dir)
+		end, "SATestBow"))
+	end)
+	if ok and type(orig) == "function" then bowOrigHV, bowHVTarget, bowHooked = orig, cur, true return true end
+	return false
+end
+
+local function fallbackOrigin()
+	local cam = workspace and workspace.CurrentCamera
+	return cam and cam.CFrame.Position or V3(0, 0, 0)
+end
+
+local function installFlightCapture()
+	local br = RS:FindFirstChild("BowRemotes")
+	local flight = br and br:FindFirstChild("Flight")
+	if not flight then return end
+	flight.OnClientEvent:Connect(function(...)
+		local rows = { ... }
+		local function handle(id, d)
+			if type(d) ~= "table" then return end
+			local v = d.vel or d.v0 or d.velocity
+			if typeof(v) == "Vector3" and v.Magnitude > 1 then bowSpeed = v.Magnitude end
+			local g = d.gravity or d.g
+			if type(g) == "number" and g > 0 then bowGravity = g end
+			if SA.bowInstant and type(id) == "number" and d.shooter == lp.UserId then
+				local tgt = locked
+				local hitR = br:FindFirstChild("Hit")
+				if hitR and tgt and tgt.part and tgt.part.Parent and typeof(v) == "Vector3" then
+					local speed = bowSpeed or v.Magnitude
+					local g2 = bowGravity or 60
+					local _, flightT, sAim = aimSolve(fallbackOrigin(), tgt, speed, g2)
+					if flightT and sAim then
+						local part, point = tgt.part, sAim
+						log("BOW   instant claim id=%s at %.2fs", tostring(id), flightT)
+						task.delay(flightT, function()
+							firingOwn = true
+							pcall(function() hitR:FireServer(id, 1, part, point, serverTime()) end)
+							firingOwn = false
+						end)
+					end
+				end
+			end
+		end
+		if type(rows[1]) == "table" and type(rows[1][1]) == "table" then
+			for _, row in ipairs(rows[1]) do handle(row[1], row[2]) end
+		else
+			handle(rows[1], rows[2])
+		end
+	end)
+end
+----------------------------------------------------------------------
+-- panel (top-left) + Drawing helpers
+----------------------------------------------------------------------
+local gui, panelText
+local drawOk = type(Drawing) == "table"
+local fovCircle, snapLine
+do
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "SATestPanel"
+	sg.DisplayOrder = 999
+	sg.ResetOnSpawn = false
+	sg.IgnoreGuiInset = true
+	panelText = Instance.new("TextLabel")
+	panelText.Size = UDim2.fromOffset(560, 260)
+	panelText.Position = UDim2.fromOffset(10, 10)
+	panelText.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+	panelText.BackgroundTransparency = 0.12
+	panelText.TextColor3 = Color3.fromRGB(230, 230, 230)
+	panelText.Font = Enum.Font.Code
+	panelText.TextSize = 13
+	panelText.TextXAlignment = Enum.TextXAlignment.Left
+	panelText.TextYAlignment = Enum.TextYAlignment.Top
+	panelText.TextWrapped = true
+	panelText.Text = "SATest loading..."
+	local pad = Instance.new("UIPadding") pad.PaddingLeft = UDim.new(0, 8) pad.PaddingTop = UDim.new(0, 6) pad.Parent = panelText
+	local stroke = Instance.new("UIStroke") stroke.Color = Color3.fromRGB(90, 220, 140) stroke.Thickness = 1 stroke.Parent = panelText
+	panelText.Parent = sg
+	gui = sg
+	local okGui = pcall(function()
+		local okH, gethui = pcall(function() return gethui() end)
+		if okH and gethui then sg.Parent = gethui() else sg.Parent = lp:WaitForChild("PlayerGui") end
+	end)
+	if not okGui then sg.Parent = lp:FindFirstChildOfClass("PlayerGui") end
+	if drawOk then
+		pcall(function()
+			fovCircle = Drawing.new("Circle")
+			fovCircle.Color = Color3.fromRGB(90, 220, 140)
+			fovCircle.Thickness = 1
+			fovCircle.Filled = false
+			fovCircle.Radius = SA.fov
+			fovCircle.Position = screenCenter()
+			snapLine = Drawing.new("Line")
+			snapLine.Color = Color3.fromRGB(90, 220, 140)
+			snapLine.Thickness = 2
+		end)
+	end
+end
+
+local function hudTick()
+	if not panelText then return end
+	if not SA.hud then
+		panelText.Visible = false
+		if fovCircle then fovCircle.Visible = false end
+		if snapLine then snapLine.Visible = false end
+		return
+	end
+	panelText.Visible = true
+	local l = locked
+	local lockLine
+	if l then
+		local d = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		d = d and (d.Position - l.point).Magnitude or 0
+		lockLine = string.format("LOCK  %s  [%s]  %.0fm", l.name, l.bone, d)
+	else
+		lockLine = "LOCK  — none"
+	end
+	local gtxt = SA.flatFire and "0 (flat)" or "auto"
+	local lf = SA.lastFire
+	local last = lf and string.format("last  %.0fm  %s  claim=%s  %s  %.1fs ago",
+		lf.dist, lf.flight and string.format("%.2fs", lf.flight) or "n/a",
+		tostring(lf.claimId), lf.mode, os.clock() - lf.t) or "last  —"
+	local silent = math.max(0, SA.shots - SA.markers)
+	local lines = {
+		string.format("SATest  SA:%s  mode:%s  g:%s  claim:%s  lead:%.2f",
+			SA.enabled and "ON " or "OFF", tostring(SA.mode), gtxt, tostring(SA.claim), tonumber(SA.lead) or 0),
+		string.format("range:%s  bow:%s  fov:%d  bone:%s", SA.rangeOverride and "ON " or "off",
+			SA.bow and "ON " or "off", tonumber(SA.fov) or 0, tostring(SA.bone)),
+			lockLine,
+		string.format("shots:%d  markers:%d  silent~:%d  suppressed:%d", SA.shots, SA.markers, silent, SA.suppressed),
+		last,
+	}
+	for i = 1, 4 do
+		lines[#lines + 1] = (SA.logBuf[i] and ("· " .. SA.logBuf[i])) or ""
+	end
+	panelText.Text = table.concat(lines, "\n")
+	if fovCircle then
+		pcall(function()
+			fovCircle.Visible = true
+			fovCircle.Radius = tonumber(SA.fov) or 120
+			fovCircle.Position = screenCenter()
+		end)
+	end
+	if snapLine then
+		pcall(function()
+			if l then
+				local sp = proj(l.part.Position)
+				if sp then
+					local c = screenCenter()
+					snapLine.From = c
+					snapLine.To = Vector2.new(sp.X, sp.Y)
+					snapLine.Visible = true
+					return
+				end
+			end
+			snapLine.Visible = false
+		end)
+	end
+end
+
+----------------------------------------------------------------------
+-- keys
+----------------------------------------------------------------------
+local LEADS = { [0] = 0.5, [0.5] = 1.0, [1] = 1.5, [1.5] = 0 }
+local function cycleLead() local cur = tonumber(SA.lead) or 0 SA.lead = LEADS[cur] or 1 end
+local CLAIM_MODES = { ["flight"] = "instant", ["instant"] = "fixed", ["fixed"] = "flight" }
+local function cycleClaim() SA.claim = CLAIM_MODES[SA.claim] or "flight" end
+
+local function onKey(input, _gps)
+	local kc = input.KeyCode
+	if kc == Enum.KeyCode.F1 then SA.hud = not SA.hud
+	elseif kc == Enum.KeyCode.F5 then cycleLead()
+	elseif kc == Enum.KeyCode.F6 then SA.enabled = not SA.enabled log("SA %s", SA.enabled and "ON" or "OFF")
+	elseif kc == Enum.KeyCode.F7 then SA.flatFire = not SA.flatFire log("gravity %s", SA.flatFire and "FLAT (g=0)" or "AUTO (tool)")
+	elseif kc == Enum.KeyCode.F8 then cycleClaim() log("claim mode -> %s", tostring(SA.claim))
+	elseif kc == Enum.KeyCode.F9 then SA.rangeOverride = not SA.rangeOverride if not SA.rangeOverride then restoreRanges(nil) end log("range override %s", SA.rangeOverride and "ON" or "OFF")
+	elseif kc == Enum.KeyCode.F10 then SA.bow = not SA.bow log("bow bend %s", SA.bow and "ON" or "OFF") end
+end
+
+----------------------------------------------------------------------
+-- main loops
+----------------------------------------------------------------------
+local scanAcc, hudAcc = 0, 0
+local conns = {}
+conns.scan = RunService.Heartbeat:Connect(function(dt)
+	scanAcc = scanAcc + (dt or 0.016)
+	hudAcc = hudAcc + (dt or 0.016)
+	if scanAcc >= 0.1 then scanAcc = 0 if saActive then scan() end end
+	if hudAcc >= 0.25 then hudAcc = 0 hudTick() end
+	-- range override watcher
+	if SA.rangeOverride and saActive then
+		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		local isGun = tool and tool:GetAttribute("GunId") ~= nil
+		if tool and isGun then
+			if rangeTool ~= tool then restoreRanges(tool) end
+			if rangeOrig[tool] == nil then rangeOrig[tool] = tool:GetAttribute("Range") or false end
+			if tool:GetAttribute("Range") ~= 100000 then pcall(function() tool:SetAttribute("Range", 100000) end) end
+			rangeTool = tool
+		else
+			restoreRanges(nil)
+		end
+	elseif rangeTool or next(rangeOrig) then
+		restoreRanges(nil)
+	end
+end)
+conns.keys = UserInputService.InputBegan:Connect(function(input, gps)
+	if UserInputService:GetFocusedTextBox() then return end
+	pcall(onKey, input, gps)
+end)
+
+pcall(installHook)
+pcall(installBow)
+pcall(installFlightCapture)
+refreshRemotes()
+log("loaded — guns redirect Fire a[2], claim after flight. F1 panel, F6 SA, F7 flat g, F8 claim mode, F9 range, F10 bow, F5 lead.")
+log("mode=%s  bone=%s  fov=%d  disable Hanami SA to avoid double redirect!", SA.mode, SA.bone, SA.fov)
+
+----------------------------------------------------------------------
+-- unload
+----------------------------------------------------------------------
+SA.set = function(key, value)
+	if key == "mode" then value = tostring(value) if value ~= "snap" and value ~= "vault" then return false end SA.mode = value
+	elseif key == "lead" then SA.lead = math.max(0, math.min(3, tonumber(value) or 1))
+	elseif key == "fov" then SA.fov = math.max(10, math.min(1000, tonumber(value) or 120))
+	elseif key == "maxDist" then SA.maxDist = math.max(0, tonumber(value) or 0)
+	elseif key == "bone" then SA.bone = tostring(value)
+	elseif key == "claim" then value = tostring(value) if value ~= "flight" and value ~= "instant" and value ~= "fixed" then return false end SA.claim = value
+	elseif key == "flatFire" or key == "rangeOverride" or key == "bow" or key == "bowInstant" or key == "npc" or key == "teamCheck" or key == "visibleOnly" or key == "hud" then
+		local v = value
+		if type(v) == "string" then v = (v == "true" or v == "1" or v == "on") end
+		SA[key] = v and true or false
+		if key == "rangeOverride" and not SA.rangeOverride then restoreRanges(nil) end
+	else
+		log("no such key: %s", tostring(key))
+		return false
+	end
+	log("set %s -> %s", tostring(key), tostring(SA[key]))
+	return true
+end
+
+SA.unload = function()
+	saActive = false
+	SA.active = false
+	SA.enabled = false
+	restoreRanges(nil)
+	for _, c in pairs(conns) do pcall(function() c:Disconnect() end) end
+	if bowOrigHV and bowHVTarget and type(restorefunction) == "function" then pcall(restorefunction, bowOrigHV, bowHVTarget) end
+	bowOrigHV, bowHVTarget, bowHooked = nil, nil, false
+	if fovCircle then pcall(function() fovCircle:Remove() end) end
+	if snapLine then pcall(function() snapLine:Remove() end) end
+	if gui then pcall(function() gui:Destroy() end) end
+	log("unloaded. shots=%d markers=%d silent~=%d", SA.shots, SA.markers, math.max(0, SA.shots - SA.markers))
+	_G.SATest = nil
+end
+
+_G.SATest = SA
+return SA
