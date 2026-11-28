@@ -506,6 +506,10 @@ local DEFAULTS = {
 	hud_card_pos = "",   -- Target Info panel drag rest position (scale,offX,scale,offY)
 	hud_staff_pos = "",  -- Staff panel drag rest position
 	hud_inv_pos = "",    -- Inventory panel drag rest position
+	hud_inv_width = 300,  -- Inventory panel width (px)
+	hud_inv_height = 400, -- Inventory panel height (px)
+	item_highlight = false, -- ★-mark items from the highlight list when carried
+	highlight_items = "",   -- semicolon-separated items to highlight (managed in Misc)
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
@@ -1621,6 +1625,33 @@ do
 end
 
 -- ─── inventory read (attributes carry every item count) ──────────────────
+-- highlight-list matcher shared by the inventory render, finder rows and counts
+HanamiHighlight = (function()
+	local function setOf()
+		local set = {}
+		if Flags.item_highlight then
+			for item in tostring(Flags.highlight_items or ""):gmatch("[^;]+") do
+				local key = item:gsub("^%s+", ""):gsub("%s+$", ""):lower():gsub("%s+", "")
+				if key ~= "" then
+					set[key] = true
+				end
+			end
+	end
+		return set
+	end
+	local function keyOf(name)
+		return tostring(name or ""):lower():gsub("%s+", "")
+	end
+	local function has(name, set)
+		if not name then
+			return false
+		end
+		local s = set or setOf()
+		return s[keyOf(name)] == true
+	end
+	return { setOf = setOf, has = has, keyOf = keyOf }
+end)()
+
 local function readInv(plr)
 	local res, dep = {}, {}
 	if not plr then return res, dep, {} end
@@ -2214,6 +2245,61 @@ local invOwner = new("TextLabel", {
 	TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = hudLayer0,
 })
 reg(invOwner, "text")
+;(function() -- drag grip to resize the panel; persists hud_inv_width/height
+	local grip = new("Frame", {
+		Parent = invPanelInner,
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -1, 1, -1),
+		Size = UDim2.fromOffset(20, 20),
+		BackgroundTransparency = 1,
+		ZIndex = hudLayer0 + 6,
+		Active = true,
+	})
+	for i = 0, 2 do
+		new("Frame", {
+			Parent = grip,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(5 + i * 5.5, 16 - i * 5.5),
+			Size = UDim2.fromOffset(7, 2),
+			Rotation = -45,
+			BackgroundColor3 = TEXT_FAINT,
+			BorderSizePixel = 0,
+			ZIndex = hudLayer0 + 6,
+		})
+	end
+	local resize = nil
+	grip.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			resize = { from = input.Position, w = invPanel.Size.X.Offset, h = invPanel.Size.Y.Offset }
+		end
+	end)
+	trackConnection(UserInputService.InputChanged:Connect(function(input)
+		if not resize then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local dx = input.Position.X - resize.from.X
+		local dy = input.Position.Y - resize.from.Y
+		invPanel.Size = UDim2.fromOffset(clamp(resize.w + dx, 220, 480), clamp(resize.h + dy, 240, 560))
+	end))
+	trackConnection(UserInputService.InputEnded:Connect(function(input)
+		if not resize then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			setFlag("hud_inv_width", clamp(invPanel.Size.X.Offset, 220, 480), true)
+			setFlag("hud_inv_height", clamp(invPanel.Size.Y.Offset, 240, 560), true)
+			resize = nil
+		end
+	end))
+	syncs[#syncs + 1] = function()
+		local w = clamp(tonumber(Flags.hud_inv_width) or 300, 220, 480)
+		local h = clamp(tonumber(Flags.hud_inv_height) or 400, 240, 560)
+		invPanel.Size = UDim2.fromOffset(w, h)
+	end
+end)()
 local scroll = new("ScrollingFrame", {
 	Parent = invPanelInner,
 	Position = UDim2.fromOffset(0, 26),
@@ -2294,6 +2380,8 @@ for i = 1, INV_POOL do
 end
 local function renderEntries(entries)
 	local hi, ii = 0, 0
+	local hlSet = HanamiHighlight.setOf()
+	local hlOn = Flags.item_highlight and true or false
 	for idx, e in ipairs(entries) do
 		if e.header then
 			hi = hi + 1
@@ -2307,13 +2395,16 @@ local function renderEntries(entries)
 			ii = ii + 1
 			local w = invRows[ii]
 			if w then
+				local isHl = hlOn and (hlSet[HanamiHighlight.keyOf(e.display)] == true or hlSet[HanamiHighlight.keyOf(e.name)] == true)
 				w.row.Visible = true
 				w.row.LayoutOrder = idx
 				setIcon(w.icon, e.sheet, e.offset)
-				setText(w.name, e.display)
+				setText(w.name, isHl and ("★ " .. tostring(e.display)) or e.display)
 				setText(w.count, tostring(e.count))
-				w.name.TextColor3 = e.equipped and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(206, 209, 214)
-				w.count.TextColor3 = e.equipped and Color3.fromRGB(255, 255, 255) or ACCENT
+				w.name.TextColor3 = isHl and ACCENT or (e.equipped and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(206, 209, 214))
+				w.count.TextColor3 = isHl and ACCENT or (e.equipped and Color3.fromRGB(255, 255, 255) or ACCENT)
+				w.row.BackgroundColor3 = ACCENT
+				w.row.BackgroundTransparency = isHl and 0.86 or 1
 				w.plr = e.plr
 			end
 		end
@@ -3237,12 +3328,28 @@ local function updateInventory(plr, force)
 	for _, e in ipairs(res) do invTotal = invTotal + e.count end
 	for _, e in ipairs(dep) do invTotal = invTotal + e.count end
 
+	local hlKinds = 0
+	if Flags.item_highlight then
+		local hlSet = HanamiHighlight.setOf()
+		local function tally(list)
+			for _, e in ipairs(list) do
+				if hlSet[HanamiHighlight.keyOf(e.display)] == true or hlSet[HanamiHighlight.keyOf(e.name)] == true then
+					hlKinds = hlKinds + 1
+				end
+			end
+		end
+		tally(res)
+		tally(dep)
+		tally(carried or {})
+	end
+	local hlTag = (hlKinds > 0) and string.format("  ·  ★%d", hlKinds) or ""
+
 	if invKinds == 0 then
 		setText(invSummary, "NOTHING CARRIED")
 	elseif shownRows < invKinds then
-		setText(invSummary, string.format("%d KINDS  ·  %d ITEMS  ·  SCROLL", invKinds, invTotal))
+		setText(invSummary, string.format("%d KINDS%s  ·  %d ITEMS  ·  SCROLL", invKinds, hlTag, invTotal))
 	else
-		setText(invSummary, string.format("%d KINDS  ·  %d ITEMS", invKinds, invTotal))
+		setText(invSummary, string.format("%d KINDS%s  ·  %d ITEMS", invKinds, hlTag, invTotal))
 	end
 end
 
@@ -4542,6 +4649,8 @@ UI.TIPS = {
 	hud_card_pos = "Dragged rest position of the Target Info panel (saved into configs).",
 	hud_staff_pos = "Dragged rest position of the Staff panel (saved into configs).",
 	hud_inv_pos = "Dragged rest position of the Inventory panel (saved into configs).",
+	item_highlight = "★-mark the items on your highlight list: they stand out in the Inventory Viewer when the tracked player carries them, and in finder results.",
+	highlight_items = "Semicolon-separated items to highlight. Manage the list in Misc → Item Highlight.",
 }
 
 -- floating tooltip window (single instance, parked above everything)
@@ -5632,6 +5741,194 @@ do
 	end)()
 	makeToggle(s5, "Item finder", "item_finder")
 
+	local s6 = makeSection(colR, "Item Highlight")
+	makeToggle(s6, "Item highlight", "item_highlight")
+	makeLabel(s6, "Items you add below are ★-marked in the Inventory Viewer when the tracked player carries them (and in finder results). Tracked = pinned or crosshair target. Saved in configs.")
+	;(function()
+		local addRow = new("Frame", {
+			Parent = s6,
+			Size = UDim2.new(1, 0, 0, 24),
+			BackgroundTransparency = 1,
+			LayoutOrder = nextRow(),
+		})
+		local addOutline = new("Frame", {
+			Parent = addRow,
+			Size = UDim2.new(1, -84, 1, 0),
+			BackgroundColor3 = OUTLINE,
+			BorderSizePixel = 0,
+		})
+		local addBox = new("TextBox", {
+			Parent = addOutline,
+			Position = UDim2.fromOffset(1, 1),
+			Size = UDim2.new(1, -2, 1, -2),
+			BackgroundColor3 = BTN_BOTTOM,
+			BorderSizePixel = 0,
+			Text = "",
+			PlaceholderText = "Add item…",
+			PlaceholderColor3 = TEXT_FAINT,
+			TextColor3 = TEXT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 12,
+			ClearTextOnFocus = false,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		gradientV(addBox, BTN_TOP, BTN_BOTTOM)
+		new("UIPadding", { Parent = addBox, PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) })
+		local addBtn = new("TextButton", {
+			Parent = addRow,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, 0, 0, 0),
+			Size = UDim2.fromOffset(76, 24),
+			BackgroundColor3 = BTN_FACE,
+			BorderSizePixel = 0,
+			Text = "Add",
+			TextColor3 = BTN_TEXT,
+			TextStrokeTransparency = 0.55,
+			FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 12,
+			AutoButtonColor = false,
+		})
+		new("UIStroke", { Parent = addBtn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+		addBtn.MouseEnter:Connect(function() tween(addBtn, { BackgroundColor3 = BTN_FACE_HOVER }, 0.1) end)
+		addBtn.MouseLeave:Connect(function() tween(addBtn, { BackgroundColor3 = BTN_FACE }, 0.1) end)
+		local list = new("ScrollingFrame", {
+			Parent = s6,
+			Size = UDim2.new(1, 0, 0, 92),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = TEXT_FAINT,
+			ScrollBarImageTransparency = 0.4,
+			ClipsDescendants = true,
+			LayoutOrder = nextRow(),
+		})
+		local listInner = new("Frame", {
+			Parent = list,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+		})
+		new("UIListLayout", {
+			Parent = listInner,
+			FillDirection = Enum.FillDirection.Vertical,
+			Padding = UDim.new(0, 2),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		})
+		local function trimName(s)
+			return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		end
+		local function parseList()
+			local out = {}
+			for item in tostring(Flags.highlight_items or ""):gmatch("[^;]+") do
+				local t = trimName(item)
+				if t ~= "" then
+					out[#out + 1] = t
+				end
+			end
+			return out
+		end
+		local function writeList(items)
+			setFlag("highlight_items", table.concat(items, ";"))
+		end
+		local function rebuild()
+			for _, child in ipairs(listInner:GetChildren()) do
+				if child:IsA("Frame") or child:IsA("TextLabel") then
+					child:Destroy()
+				end
+			end
+			local items = parseList()
+			if #items == 0 then
+				new("TextLabel", {
+					Parent = listInner,
+					Size = UDim2.new(1, 0, 0, 22),
+					BackgroundTransparency = 1,
+					Text = "No highlighted items — add one above.",
+					TextColor3 = TEXT_FAINT,
+					FontFace = pfont(Enum.FontWeight.Regular),
+					TextSize = 11,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				})
+				return
+			end
+			for i, name in ipairs(items) do
+				local row = new("Frame", {
+					Parent = listInner,
+					Size = UDim2.new(1, 0, 0, 20),
+					BackgroundTransparency = 1,
+					LayoutOrder = i,
+				})
+				new("TextLabel", {
+					Parent = row,
+					Position = UDim2.fromOffset(2, 0),
+					Size = UDim2.new(1, -30, 1, 0),
+					BackgroundTransparency = 1,
+					Text = "★  " .. name,
+					TextColor3 = ACCENT,
+					FontFace = pfont(Enum.FontWeight.Regular),
+					TextSize = 11,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+				})
+				local del = new("TextButton", {
+					Parent = row,
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, 0, 0.5, 0),
+					Size = UDim2.fromOffset(22, 18),
+					BackgroundColor3 = BTN_TOP,
+					BorderSizePixel = 0,
+					Text = "×",
+					TextColor3 = TEXT_DIM,
+					FontFace = pfont(Enum.FontWeight.Bold),
+					TextSize = 12,
+					AutoButtonColor = false,
+				})
+				gradientV(del, BTN_TOP, BTN_BOTTOM)
+				del.MouseButton1Click:Connect(function()
+					local cur = parseList()
+					table.remove(cur, i)
+					writeList(cur)
+				end)
+			end
+		end
+		local function addCurrent()
+			local name = trimName(addBox.Text)
+			if name == "" then
+				return
+			end
+			local cur = parseList()
+			local lower = string.lower(name)
+			for _, existing in ipairs(cur) do
+				if string.lower(existing) == lower then
+					Hanami.Notify("Highlight", "'" .. existing .. "' is already highlighted.", 1.8)
+					return
+				end
+			end
+			if #cur >= 24 then
+				Hanami.Notify("Highlight", "Highlight list is full (24 items).", 2)
+				return
+			end
+			cur[#cur + 1] = name
+			writeList(cur)
+			addBox.Text = ""
+			Hanami.Notify("Highlight", "Added '" .. name .. "'.", 1.5)
+		end
+		addBtn.MouseButton1Click:Connect(addCurrent)
+		addBox.FocusLost:Connect(function(enterPressed)
+			if enterPressed then
+				addCurrent()
+			end
+		end)
+		syncs[#syncs + 1] = rebuild
+		rebuild()
+	end)()
+	makeButton(s6, "Clear highlight list", function()
+		setFlag("highlight_items", "")
+		pcall(function() Hanami.Notify("Highlight", "Highlight list cleared.", 1.6) end)
+	end)
+
 	-- forward declarations (picker handlers close over these)
 	local pickerPicked, suppressBoxEvent = nil, false
 	local findGen = 0
@@ -6103,6 +6400,7 @@ do
 				return (a.dist or math.huge) < (b.dist or math.huge)
 			end)
 		end
+		local hlSet = HanamiHighlight.setOf()
 		for i = 1, 12 do
 			local r = findRows[i]
 			local e = res[i]
@@ -6117,7 +6415,9 @@ do
 				else
 					r.icon.Visible = false
 				end
-				r.name.Text = tostring((e.meta and e.meta.display) or "?")
+				local hlItem = hlSet[HanamiHighlight.keyOf(e.meta and e.meta.display)] == true
+				r.name.Text = (hlItem and "★ " or "") .. tostring((e.meta and e.meta.display) or "?")
+				r.name.TextColor3 = hlItem and ACCENT or TEXT
 				r.count.Text = "×" .. tostring(e.count)
 				local ownerName = e.plr and tostring(e.plr.DisplayName or e.plr.Name) or "?"
 				local d = (e.dist and e.dist < math.huge) and string.format(" · %dm", math.floor(e.dist + 0.5)) or ""
