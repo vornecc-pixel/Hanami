@@ -615,6 +615,9 @@ local DEFAULTS = {
 	kill_popup_y = 30,     -- % of screen height (0 = top edge, 100 = bottom edge)
 	kill_popup_sound = true,
 	kill_popup_volume = 10,
+	kill_popup_at_head = true, -- skull burst + popup anchored on the victim's head
+	esp_preview_zoom = 5.2,    -- camera orbit radius in the ESP live preview (studs)
+	section_order = {},        -- persisted drag-reorder layout: hostKey -> { title, ... }
 	low_fps_on_minimize = true,  -- window unfocused/minimized: HUD crawls to 4 Hz
 	hud_card_pos = "",   -- Target Info panel drag rest position (scale,offX,scale,offY)
 	hud_staff_pos = "",  -- Staff panel drag rest position
@@ -831,7 +834,7 @@ HanamiConfig = (function()
 			pcall(fireFlag, k, Flags[k])
 		end
 	end
-	local EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true, kill_popup_scale = true, kill_popup_x = true, kill_popup_y = true }
+	local EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true, kill_popup_scale = true, kill_popup_x = true, kill_popup_y = true, esp_preview_zoom = true }
 	local function countEnabled(decoded) -- total enabled feature booleans in the config
 		local count = 0
 		if type(decoded) ~= "table" then
@@ -4734,7 +4737,7 @@ end
 
 -- disable every feature flag (menu/system flags keep their state); two-step
 -- armed like unload, with the exact flag count in the arming notification
-local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true, kill_popup_scale = true, kill_popup_x = true, kill_popup_y = true }
+local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true, kill_popup_scale = true, kill_popup_x = true, kill_popup_y = true, esp_preview_zoom = true }
 local DISABLE_WINDOW = 4 -- seconds the armed state stays valid
 local disableAllFeatures = (function()
 	local armed = false
@@ -4767,27 +4770,63 @@ local disableAllFeatures = (function()
 	end
 end)()
 
--- ============ kill popup (skull decal + kill streak) ============
+-- ============ bundled assets (hit / kill decals) ============
+-- Pasted rbxassetids routinely fail in ImageLabels (private upload / Decal
+-- container / non-image). We ship the exact decals in /assets of the repo and
+-- load them via getcustomasset (same pattern as the hitsounds) — guaranteed
+-- to render. Refs made before the download lands upgrade in place.
+Hanami.Assets = {}
+Hanami.AssetRefs = {}
+do
+	local BASE = "https://raw.githubusercontent.com/vornecc-pixel/Hanami/arena/3404d047-hanami/assets/"
+	task.spawn(function()
+		for _, spec in ipairs({ { key = "hit", file = "hit.png" }, { key = "kill", file = "kill.png" } }) do
+			local asset = nil
+			pcall(function()
+				if type(isfolder) == "function" and type(makefolder) == "function" then
+					if not isfolder("hanami_assets") then makefolder("hanami_assets") end
+					local path = "hanami_assets/" .. spec.file
+					local data = game:HttpGet(BASE .. spec.key .. ".png", true)
+					if data and #data > 64 and type(writefile) == "function" then
+						writefile(path, data)
+					end
+					if type(isfile) == "function" and isfile(path) and type(getcustomasset) == "function" then
+						asset = getcustomasset(path)
+					end
+				end
+			end)
+			if asset then
+				Hanami.Assets[spec.key] = asset
+				for _, ref in ipairs(Hanami.AssetRefs) do
+					if ref.key == spec.key then pcall(function() ref.label.Image = asset end) end
+				end
+			end
+		end
+	end)
+end
+
+-- ============ kill popup (skull decal + kill streak, gothic) ============
 -- Fires on deaths WE caused: a workspace Humanoid whose health reaches zero
--- within 1.5 s of our own attack click (same evidence model as the hit
--- markers; called from their watcher). ONLY players and range dummies count
+-- within 1.5 s of our own attack click. ONLY players and range dummies count
 -- — never NPCs (Scientists / Sleepers / Animals), enforced by eligibility().
 -- Streak: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL ->
 -- PENTA KILL -> DEVIOUSS!! -> wraps back to 1 X KILL!. A kill that lands
--- more than 2 s after the previous one starts the streak over. The popup
--- re-shows on every kill and fades out 2 s after the last one (Heartbeat-
--- driven — task.delay callbacks are unreliable on this executor).
--- Position (kill_popup_x / kill_popup_y, percent of screen) and size
--- (kill_popup_scale) are user-tweakable in the Kill popup settings section.
+-- more than 2 s after the previous one starts the streak over.
+-- The popup spawns ON the victim's head (world-projected, kill_popup_at_head),
+-- else at your FOV with a random offset — always with a fresh random jitter,
+-- a spinning blood sigil, elastic punch, shake and back-arched fraktur type.
+-- Fades out 2 s after the last kill (Heartbeat-driven fade).
+-- Position (kill_popup_x / kill_popup_y, used when kill_popup_at_head is off)
+-- and size (kill_popup_scale) are user-tweakable in the Kill popup section.
 do
 	local KILL_DECAL = "rbxassetid://16780435391"
 	local KILL_TEXTS = { "1 X KILL!", "2 X DOUBLE-KILL!", "TRIPLE KILL!", "MULTI-KILL", "PENTA KILL", "DEVIOUSS!!" }
-	local KILL_BOX_W, KILL_BOX_H = 360, 120
+	local KILL_BOX_W, KILL_BOX_H = 420, 138
 	local GAP_BEFORE_RESET = 2.0
 	local FADE_AFTER = 2.0
-	-- streak sounds (user-supplied asset ids): 1 first blood, 2 double kill,
-	-- 3 triple kill, 4 multi/monster kill, 5 penta kill, 6 devious!! The
-	-- 3 and 5 share an id (user supplied the same one twice); 4 is its own.
+	-- fraktur display face (BlackFlag-style); exact font = uploaded Font asset
+	local GOTHIC_FONT = "rbxasset://fonts/families/Antique.json"
+	-- streak sounds (user-supplied asset ids)
 	local KILL_SOUNDS = {
 		[1] = "rbxassetid://93254093525275",   -- First Blood
 		[2] = "rbxassetid://116907610084760",  -- Double Kill
@@ -4823,76 +4862,128 @@ do
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Visible = false,
-		ZIndex = 31,
+		ZIndex = 35,
 	})
 	local scale = new("UIScale", { Parent = popup, Scale = 1 })
+	-- spinning blood sigil (two crossed bars) behind the skull
+	local sigil = new("Frame", {
+		Name = "Sigil",
+		Parent = popup,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.22, 0, 0.5, 0),
+		Size = UDim2.fromOffset(120, 120),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = 35,
+	})
+	local barA = new("Frame", {
+		Parent = sigil, AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.92, 0, 0, 26),
+		BackgroundColor3 = Color3.fromRGB(148, 16, 10), BackgroundTransparency = 0.22,
+		BorderSizePixel = 0, ZIndex = 35,
+	})
+	local barB = new("Frame", {
+		Parent = sigil, AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.92, 0, 0, 26), Rotation = 90,
+		BackgroundColor3 = Color3.fromRGB(148, 16, 10), BackgroundTransparency = 0.22,
+		BorderSizePixel = 0, ZIndex = 35,
+	})
+	-- pulsing halo ring around the skull
+	local halo = new("Frame", {
+		Name = "Halo", Parent = sigil, AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.78, 0, 0.78, 0),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 35,
+	})
+	new("UICorner", { Parent = halo, CornerRadius = UDim.new(1, 0) })
+	local haloStroke = new("UIStroke", { Parent = halo, Thickness = 3, Color = Color3.fromRGB(200, 32, 20), Transparency = 0.2 })
 	local skull = new("ImageLabel", {
 		Name = "Skull",
 		Parent = popup,
-		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 4, 0.5, 0),
-		Size = UDim2.fromOffset(100, 100),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.22, 0, 0.5, 0),
+		Size = UDim2.fromOffset(96, 96),
 		BackgroundTransparency = 1,
-		Image = KILL_DECAL,
+		Image = (Hanami.Assets and Hanami.Assets.kill) or KILL_DECAL,
 		ScaleType = Enum.ScaleType.Fit,
-		ZIndex = 32,
+		Rotation = 0,
+		ZIndex = 36,
 	})
+	Hanami.AssetRefs[#Hanami.AssetRefs + 1] = { key = "kill", label = skull }
 	local label = new("TextLabel", {
 		Name = "StreakText",
 		Parent = popup,
 		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 120, 0.5, 0),
-		Size = UDim2.new(1, -124, 0, 46),
+		Position = UDim2.new(0, 132, 0.5, 0),
+		Size = UDim2.new(1, -140, 0, 48),
 		BackgroundTransparency = 1,
 		Text = "1 X KILL!",
-		TextColor3 = Color3.fromRGB(255, 84, 56),
-		TextStrokeColor3 = Color3.fromRGB(24, 6, 3),
-		TextStrokeTransparency = 0.2,
-		-- BlackFlag by imagesx look: the client-bundled medieval (fraktur) display face.
-		-- (For the exact Black Flag font: upload it as a Font asset and swap in
-		-- Font.new("rbxassetid://<id>", Enum.FontWeight.Bold) — one line.)
-		FontFace = Font.new("rbxasset://fonts/families/Antique.json", Enum.FontWeight.Bold),
-		TextSize = 30,
+		TextColor3 = Color3.fromRGB(255, 72, 44),
+		TextStrokeColor3 = Color3.fromRGB(10, 1, 1),
+		TextStrokeTransparency = 0.05,
+		FontFace = Font.new(GOTHIC_FONT, Enum.FontWeight.Bold),
+		TextSize = 31,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Center,
-		ZIndex = 32,
+		ZIndex = 36,
+	})
+	-- molten-blood gradient down the fraktur text
+	new("UIGradient", {
+		Parent = label,
+		Rotation = 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0.0, Color3.fromRGB(255, 196, 96)),
+			ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 84, 48)),
+			ColorSequenceKeypoint.new(1.0, Color3.fromRGB(122, 8, 6)),
+		}),
 	})
 
-	-- asset diagnostic: ImageLabel.IsLoaded is false when the id can't render
-	-- (private/Decal-only/audio asset) — notify once instead of silent failure
-	do
-		local diagAt = os.clock() + 2.5
-		local diagConn
-		diagConn = RunServiceE.Heartbeat:Connect(function()
-			if os.clock() < diagAt then return end
-			pcall(function() diagConn:Disconnect() end)
-			local ok, loaded = pcall(function() return skull.IsLoaded end)
-			if ok and loaded == false then
-				pcall(function()
-					Hanami.Notify("Kill popup", "Skull decal 16780435391 failed to load — asset is likely private or not an image. Send me the image asset id and I'll swap it.", 6)
-				end)
-			end
-		end)
-		trackConnection(diagConn)
+	-- ember burst: molten sparks that blow out from the skull on every kill
+	local EMBER_COLORS = { Color3.fromRGB(255, 120, 40), Color3.fromRGB(255, 70, 30), Color3.fromRGB(210, 34, 22), Color3.fromRGB(255, 196, 90) }
+	local embers = {}
+	for i = 1, 16 do
+		local e = new("Frame", {
+			Name = "Ember", Parent = popup, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(3, 3),
+			BackgroundColor3 = EMBER_COLORS[(i % #EMBER_COLORS) + 1],
+			BorderSizePixel = 0, BackgroundTransparency = 1, Visible = false, ZIndex = 36,
+		})
+		embers[i] = e
 	end
+	local emberState = {}
 
 	local streak = 0
 	local lastKillAt = 0
 	local hideAt = 0
-	local fadeStart = nil -- non-nil while the fade-out tween runs
+	local fadeStart = nil
+	local shakeUntil = 0
+	local pulse1At, pulse2At = nil, nil
+	local baseX, baseY = 0, 0 -- pixel anchor set at each fire()
 
 	local function applyKillPopupLayout()
 		local s = clamp(tonumber(Flags.kill_popup_scale) or 1, 0.5, 2.5)
-		local px = clamp(tonumber(Flags.kill_popup_x) or 50, 0, 100) / 100
-		local py = clamp(tonumber(Flags.kill_popup_y) or 30, 0, 100) / 100
-		popup.Position = UDim2.new(px, 0, py, 0)
 		popup.Size = UDim2.fromOffset(math.floor(KILL_BOX_W * s), math.floor(KILL_BOX_H * s))
-		local img = math.floor(100 * s)
+		local img = math.floor(96 * s)
+		sigil.Size = UDim2.fromOffset(math.floor(img * 1.3), math.floor(img * 1.3))
+		sigil.Position = UDim2.new(0, math.floor(KILL_BOX_H * 0.5 * s) + 2, 0.5, 0)
 		skull.Size = UDim2.fromOffset(img, img)
-		skull.Position = UDim2.new(0, math.floor(4 * s), 0.5, 0)
-		label.Position = UDim2.new(0, math.floor(120 * s), 0.5, 0)
-		label.Size = UDim2.new(1, -math.floor(124 * s), 0, math.floor(46 * s))
-		label.TextSize = math.max(12, math.floor(30 * s))
+		skull.Position = sigil.Position
+		label.Position = UDim2.new(0, math.floor(KILL_BOX_H * s + 6), 0.5, 0)
+		label.Size = UDim2.new(1, -math.floor(KILL_BOX_H * s + 12), 0, math.floor(50 * s))
+		label.TextSize = math.max(14, math.floor(31 * s))
+		barA.Size = UDim2.new(0.92, 0, 0, math.floor(24 * s))
+		barB.Size = UDim2.new(0.92, 0, 0, math.floor(24 * s))
+		barA.BackgroundTransparency, barB.BackgroundTransparency = 0.22, 0.22
+		-- fixed-position mode honours the X/Y sliders live
+		if Flags.kill_popup_at_head == false then
+			local cam = workspace and workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize
+			local px = vp and vp.X or 460
+			local py = vp and vp.Y or 400
+			local fx = clamp(tonumber(Flags.kill_popup_x) or 50, 0, 100) / 100
+			local fy = clamp(tonumber(Flags.kill_popup_y) or 30, 0, 100) / 100
+			popup.Position = UDim2.new(fx, 0, fy, 0)
+			baseX, baseY = px * fx, py * fy
+		end
 	end
 	syncs[#syncs + 1] = applyKillPopupLayout
 
@@ -4919,35 +5010,191 @@ do
 		return false
 	end
 
-	local function fire()
+	local function fire(victimModel)
 		local now = os.clock()
 		if now - lastKillAt > GAP_BEFORE_RESET then streak = 0 end
 		lastKillAt = now
 		streak = streak + 1
 		if streak > #KILL_TEXTS then streak = 1 end -- Devious is the end; it resets
-		playKillSound(streak)
 		hideAt = now + FADE_AFTER
 		fadeStart = nil
+		shakeUntil = now + 0.5
+		pulse1At, pulse2At = now + 0.34, now + 0.55
+		playKillSound(streak)
 		applyKillPopupLayout()
+
+		-- spawn point: the victim's head (world-projected) with a random
+		-- jitter; otherwise your FOV centre + a wider random offset; explicit
+		-- fixed mode uses the X/Y sliders (handled in applyKillPopupLayout).
+		local cam = workspace and workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize
+		local vpw, vph = (vp and vp.X) or 460, (vp and vp.Y) or 400
+		local px, py
+		local headPart = nil
+		if Flags.kill_popup_at_head ~= false and cam then
+			pcall(function()
+				headPart = victimModel and (victimModel:FindFirstChild("Head") or victimModel:FindFirstChild("HumanoidRootPart")) or nil
+			end)
+			if headPart then
+				local ok, sp, on = pcall(function() return cam:WorldToViewportPoint(headPart.Position + Vector3.new(0, 0.9, 0)) end)
+				if ok and on and sp and sp.Z > 0 then
+					local jx, jy = (math.random() * 2 - 1) * 70, (math.random() * 2 - 1) * 42
+					px, py = sp.X + jx, sp.Y + jy
+				end
+			end
+		end
+		if not px and Flags.kill_popup_at_head ~= false then
+			local jx, jy = (math.random() * 2 - 1) * 120, (math.random() * 2 - 1) * 80
+			px, py = vpw * 0.5 + jx, vph * 0.3 + jy
+		end
+		if px then
+			baseX, baseY = px, py
+			popup.Position = UDim2.fromOffset(math.floor(px), math.floor(py))
+		end
+
+		-- loose the embers from the skull
+		table.clear(emberState)
+		for i = 1, #embers do
+			local ang = math.random() * math.pi * 2
+			local dist = 55 + math.random() * 95
+			emberState[i] = { vx = math.cos(ang) * dist, vy = math.sin(ang) * dist, t0 = now, dur = 0.45 + math.random() * 0.45 }
+			embers[i].Visible = true
+			embers[i].BackgroundTransparency = 0
+		end
 		label.Text = KILL_TEXTS[streak]
 		skull.ImageTransparency = 0
 		label.TextTransparency = 0
-		label.TextStrokeTransparency = 0.2
+		label.TextStrokeTransparency = 0.05
+		barA.BackgroundTransparency, barB.BackgroundTransparency = 0, 0
 		popup.Visible = true
-		scale.Scale = 1.5
-		tween(scale, { Scale = 1 }, 0.32, Enum.EasingStyle.Back)
+		scale.Scale = 2.5
+		tween(scale, { Scale = 1 }, 0.4, Enum.EasingStyle.Back)
+		local targetRot = (math.random() * 28) - 14
+		skull.Rotation = targetRot
+		label.Rotation = -targetRot * 0.6
+		tween(skull, { Rotation = 0 }, 0.38, Enum.EasingStyle.Quad)
+		tween(label, { Rotation = 0 }, 0.34, Enum.EasingStyle.Quad)
+		sigil.Rotation = math.random(0, 360)
 		Hanami._killPopupsFired = (Hanami._killPopupsFired or 0) + 1
+
+		-- sky-split skull on the victim's HEAD: the world-anchored burst the
+		-- user asked for (separate from the FOV popup) — rises, spins, pops
+		-- elastic and burns away
+		if Flags.kill_popup_at_head ~= false then
+			pcall(function()
+				local head = nil
+				pcall(function() head = victimModel and victimModel:FindFirstChild("Head") end)
+				if not head then
+					pcall(function() head = victimModel and victimModel:FindFirstChild("HumanoidRootPart") end)
+				end
+				if not head then return end
+				local bb = Instance.new("BillboardGui")
+				bb.Name = "HanamiKillSkull"
+				bb.Parent = head
+				bb.Size = UDim2.fromOffset(2, 2)
+				bb.StudsOffset = Vector3.new(0, 1.1, 0)
+				bb.AlwaysOnTop = true
+				bb.MaxDistance = 80
+				local bimg = Instance.new("ImageLabel")
+				bimg.BackgroundTransparency = 1
+				bimg.Image = (Hanami.Assets and Hanami.Assets.kill) or KILL_DECAL
+				bimg.ScaleType = Enum.ScaleType.Fit
+				bimg.Size = UDim2.fromScale(1, 1)
+				bimg.Rotation = math.random(0, 360)
+				bimg.ZIndex = 50
+				bimg.Parent = bb
+				local bbStart = os.clock()
+				local bbConn
+				bbConn = RunServiceE.Heartbeat:Connect(function(dt)
+					local t = os.clock() - bbStart
+					local stepDt = tonumber(dt) or 1/60
+					if t >= 2.0 or not bb.Parent then
+						pcall(function() bbConn:Disconnect() end)
+						pcall(function() bb:Destroy() end)
+						return
+					end
+					pcall(function()
+						local s
+						if t < 0.32 then
+							local x = t / 0.32
+							local c1, c3 = 1.70158, 2.70158
+							s = 1 + c3 * (x - 1) ^ 3 + c1 * (x - 1) ^ 2
+						else
+							s = 1 + 0.08 * math.sin(t * 14)
+						end
+						local px = math.max(2, math.floor(150 * s))
+						bb.Size = UDim2.fromOffset(px, px)
+						bb.StudsOffset = Vector3.new(0, 1.1 + t * 1.5, 0)
+						bimg.Rotation = (bimg.Rotation + 230 * stepDt) % 360
+						if t > 1.25 then
+							bimg.ImageTransparency = clamp((t - 1.25) / 0.6, 0, 1)
+						end
+					end)
+				end)
+				trackConnection(bbConn)
+			end)
+		end
 	end
 
-	-- Heartbeat-driven fade: show FADE_AFTER seconds after the last kill,
-	-- then hide once the tween has had time to finish.
+	-- Heartbeat driver: sigil spin, shake decay, landing pulses, 2 s fade
 	if RunServiceE and RunServiceE.Heartbeat then
-		trackConnection(RunServiceE.Heartbeat:Connect(function()
+		trackConnection(RunServiceE.Heartbeat:Connect(function(dt)
 			if not popup.Visible then
 				fadeStart = nil
 				return
 			end
 			local now = os.clock()
+			local stepDt = tonumber(dt) or 1/60
+			-- spinning sigil + breathing halo
+			pcall(function()
+				sigil.Rotation = (sigil.Rotation + 150 * stepDt) % 360
+				haloStroke.Transparency = 0.1 + 0.6 * (0.5 + 0.5 * math.sin(now * 9))
+			end)
+			-- embers: ease-out flight, shrink + fade to black-out
+			pcall(function()
+				local size = popup.AbsoluteSize
+				local cx, cy = size.X * 0.21, size.Y * 0.5
+				for i, st in pairs(emberState) do
+					local t = (now - st.t0) / st.dur
+					if t >= 1 then
+						embers[i].Visible = false
+						emberState[i] = nil
+					else
+						local k = 1 - (1 - t) ^ 3
+						local sz = math.max(1, math.floor(4 * (1 - t) + 1))
+						embers[i].Position = UDim2.fromOffset(math.floor(cx + st.vx * k), math.floor(cy + st.vy * k))
+						embers[i].Size = UDim2.fromOffset(sz, sz)
+						embers[i].BackgroundTransparency = t
+					end
+				end
+			end)
+			-- gothic flicker: brief transparency stutters while shaking
+			if now < shakeUntil then
+				pcall(function() label.TextTransparency = (math.random() < 0.18) and 0.4 or 0 end)
+			end
+			-- landing pulses (scale punches back after the elastic entrance)
+			if pulse1At and now >= pulse1At then
+				pulse1At = nil
+				scale.Scale = 1.22
+				tween(scale, { Scale = 1 }, 0.15, Enum.EasingStyle.Quad)
+			end
+			if pulse2At and now >= pulse2At then
+				pulse2At = nil
+				scale.Scale = 1.13
+				tween(scale, { Scale = 1 }, 0.13, Enum.EasingStyle.Quad)
+			end
+			-- shake: decaying random offsets from the anchor
+			if now < shakeUntil then
+				local decay = (shakeUntil - now) / 0.5
+				local mag = 7 * decay
+				local dx = (math.random() * 2 - 1) * mag
+				local dy = (math.random() * 2 - 1) * mag
+				pcall(function() popup.Position = UDim2.fromOffset(math.floor(baseX + dx), math.floor(baseY + dy)) end)
+			elseif shakeUntil ~= 0 then
+				shakeUntil = 0
+				pcall(function() popup.Position = UDim2.fromOffset(math.floor(baseX), math.floor(baseY)) end)
+			end
+			-- fade 2 s after the last kill
 			if fadeStart then
 				if now - fadeStart >= 0.4 then
 					popup.Visible = false
@@ -4959,21 +5206,41 @@ do
 				fadeStart = now
 				tween(skull, { ImageTransparency = 1 }, 0.35, Enum.EasingStyle.Quad)
 				tween(label, { TextTransparency = 1, TextStrokeTransparency = 1 }, 0.35, Enum.EasingStyle.Quad)
+				tween(barA, { BackgroundTransparency = 1 }, 0.35, Enum.EasingStyle.Quad)
+				tween(barB, { BackgroundTransparency = 1 }, 0.35, Enum.EasingStyle.Quad)
+				tween(haloStroke, { Transparency = 1 }, 0.35, Enum.EasingStyle.Quad)
 				tween(scale, { Scale = 1.12 }, 0.35, Enum.EasingStyle.Quad)
 			end
 		end))
 	end
 
-	-- Hanami.KillPopup(true)            -> test fire (ignores eligibility; respects nothing)
-	-- Hanami.KillPopup(modelInstance)   -> real kill (eligibility enforced); false = not eligible
+	-- skull asset diagnostic: one-shot, 2.5 s after load
+	do
+		local diagAt = os.clock() + 2.5
+		local diagConn
+		diagConn = RunServiceE.Heartbeat:Connect(function()
+			if os.clock() < diagAt then return end
+			pcall(function() diagConn:Disconnect() end)
+			local ok, loaded = pcall(function() return skull.IsLoaded end)
+			if ok and loaded == false and not (Hanami.Assets and Hanami.Assets.kill) then
+				pcall(function()
+					Hanami.Notify("Kill popup", "Skull decal 16780435391 failed to load — bundled copy also missing. Check your connection.", 6)
+				end)
+			end
+		end)
+		trackConnection(diagConn)
+	end
+
+	-- Hanami.KillPopup(true)            -> test fire (FOV-centred, random offset)
+	-- Hanami.KillPopup(modelInstance)   -> real kill (eligibility enforced)
 	Hanami.KillPopup = function(arg)
 		if arg == true then
-			fire()
+			fire(nil)
 			return true
 		end
 		if not Flags.kill_popup_enabled then return false end
 		if not eligible(arg) then return false end
-		fire()
+		fire(arg)
 		return true
 	end
 
@@ -5066,17 +5333,18 @@ do
 			BackgroundTransparency = 1,
 			ZIndex = 29,
 		})
-		new("ImageLabel", {
+		local hitImg = new("ImageLabel", {
 			Name = "HitDecal",
 			Parent = xCell,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.new(0.5, 0, 0.5, 0),
 			Size = UDim2.new(1, -2, 1, -2),
 			BackgroundTransparency = 1,
-			Image = "rbxassetid://4325990965",
+			Image = (Hanami.Assets and Hanami.Assets.hit) or "rbxassetid://4325990965",
 			ScaleType = Enum.ScaleType.Fit,
 			ZIndex = 29,
 		})
+		Hanami.AssetRefs[#Hanami.AssetRefs + 1] = { key = "hit", label = hitImg }
 		local bars = {} -- X-flash removed; kept as an empty table so slot logic is unchanged
 		-- text row: victim | part | damage (fixed cells, auto-centered by layout)
 		local textRow = new("Frame", {
@@ -5139,8 +5407,8 @@ do
 			pcall(function()
 				local cell = slots[1] and slots[1].inner and slots[1].inner:FindFirstChild("XCell")
 				local decal = cell and cell:FindFirstChild("HitDecal")
-				if decal and decal.IsLoaded == false then
-					Hanami.Notify("Hit markers", "HIT! decal 4325990965 failed to load — asset is likely private or not an image. Send me the image asset id and I'll swap it.", 6)
+				if decal and decal.IsLoaded == false and not (Hanami.Assets and Hanami.Assets.hit) then
+					Hanami.Notify("Hit markers", "HIT! decal 4325990965 failed to load — asset is likely private or not an image. Bundled copy also missing; check your connection.", 6)
 				end
 			end)
 		end)
@@ -5533,6 +5801,8 @@ UI.TIPS = {
 	kill_popup_scale = "Size multiplier for the kill popup (0.5x - 2.5x).",
 	kill_popup_x = "Horizontal position of the kill popup, as a percent of the screen width.",
 	kill_popup_y = "Vertical position of the kill popup, as a percent of the screen height.",
+	kill_popup_at_head = "Skull burst appears on the victim's head; the kill popup spawns near it with a random offset.",
+	esp_preview_zoom = "Camera distance in the ESP live preview, in studs (smaller = closer).",
 	kill_popup_sound = "Play the streak sound on each kill (First Blood ... DEVIOUS!!).",
 	kill_popup_volume = "Kill streak sound volume (1-10).",
 	low_fps_on_minimize = "When unfocused/minimized the embedded HUD crawls to 4 updates per second.",
@@ -5667,6 +5937,152 @@ local function nextOrder()
 end
 
 -- Section: black outline -> 40 inline -> 23 body with bold title.
+-- ============ section registry: drag-to-reorder, saved in configs ============
+-- Every makeSection registers here. Each host (a page or a two-column column)
+-- carries a stable "SectionHost" attribute; per-host section title order lives
+-- in Flags.section_order so it round-trips through normal config save/load.
+-- Kept in an IIFE so the main chunk stays under Roblox's 200-local limit;
+-- the API surface hangs off Hanami._Sections.
+Hanami._Sections = (function()
+	local SECTION_REGISTRY = {} -- hostKey -> { key = string, host = Frame, sections = { {title=, outline=} } }
+
+	local function orderedSectionsForHost(rec)
+		local saved = (Flags and type(Flags.section_order) == "table") and Flags.section_order[rec.key] or nil
+		local byTitle = {}
+		for _, s in ipairs(rec.sections) do
+			byTitle[s.title] = byTitle[s.title] or s
+		end
+		local ordered, seen = {}, {}
+		if type(saved) == "table" then
+			for _, t in ipairs(saved) do
+				if type(t) == "string" and byTitle[t] and not seen[t] then
+					ordered[#ordered + 1] = byTitle[t]
+					seen[t] = true
+				end
+			end
+		end
+		for _, s in ipairs(rec.sections) do
+			if not seen[s.title] then
+				ordered[#ordered + 1] = s
+				seen[s.title] = true
+			end
+		end
+		return ordered
+	end
+
+	local function layoutHost(rec)
+		local ordered = orderedSectionsForHost(rec)
+		for i, s in ipairs(ordered) do
+			pcall(function() s.outline.LayoutOrder = i end)
+		end
+	end
+
+	local function persistHost(rec)
+		local ordered = orderedSectionsForHost(rec)
+		if type(Flags.section_order) ~= "table" then
+			Flags.section_order = {}
+		end
+		local norm = {}
+		for i, s in ipairs(ordered) do norm[i] = s.title end
+		Flags.section_order[rec.key] = norm
+	end
+
+	local function applySectionOrder()
+		for _, rec in pairs(SECTION_REGISTRY) do
+			pcall(layoutHost, rec)
+			pcall(persistHost, rec)
+		end
+	end
+
+	local function registerSection(host, title, outline)
+		local keyOk, attr = pcall(function() return host:GetAttribute("SectionHost") end)
+		local key = (keyOk and type(attr) == "string" and attr) or tostring(host)
+		local rec = SECTION_REGISTRY[key]
+		if not rec then
+			rec = { key = key, host = host, sections = {} }
+			SECTION_REGISTRY[key] = rec
+		end
+		local recSection = { title = title, outline = outline }
+		rec.sections[#rec.sections + 1] = recSection
+		pcall(layoutHost, rec)
+		return rec, recSection
+	end
+
+	-- drag state: one section at a time, mouse or touch
+	local sectionDrag = nil
+	trackConnection(UserInputService.InputChanged:Connect(function(input)
+		local d = sectionDrag
+		if not d then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		local px, py = input.Position.X, input.Position.Y
+		-- pick the host under the pointer (any page or column); else stay put
+		local target = d.rec
+		for _, rec in pairs(SECTION_REGISTRY) do
+			local ok, ap, asz = pcall(function() return rec.host.AbsolutePosition, rec.host.AbsoluteSize end)
+			if ok and ap and asz then
+				if px >= ap.X - 12 and px <= ap.X + asz.X + 12 and py >= ap.Y - 24 and py <= ap.Y + asz.Y + 24 then
+					target = rec
+					break
+				end
+			end
+		end
+		if target ~= d.rec then
+			local old = d.rec
+			pcall(function() d.record.outline.Parent = target.host end)
+			for i, s in ipairs(old.sections) do
+				if s == d.record then table.remove(old.sections, i) break end
+			end
+			target.sections[#target.sections + 1] = d.record
+			d.rec = target
+			d.affected[old.key] = old
+			d.affected[target.key] = target
+			pcall(layoutHost, old)
+		end
+		-- re-seat the dragged section by pointer height (midpoint rule)
+		local others = {}
+		for _, s in ipairs(target.sections) do
+			if s ~= d.record then others[#others + 1] = s end
+		end
+		table.sort(others, function(a, b) return a.outline.LayoutOrder < b.outline.LayoutOrder end)
+		local idx = 1
+		for _, s in ipairs(others) do
+			local ap, asz = s.outline.AbsolutePosition, s.outline.AbsoluteSize
+			if py > ap.Y + asz.Y * 0.5 then idx = idx + 1 end
+		end
+		table.insert(others, idx, d.record)
+		for i, s in ipairs(others) do
+			s.outline.LayoutOrder = i
+		end
+	end))
+	trackConnection(UserInputService.InputEnded:Connect(function(input)
+		local d = sectionDrag
+		if not d then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		sectionDrag = nil
+		pcall(function() d.record.outline.BackgroundColor3 = OUTLINE end)
+		for _, rec in pairs(d.affected) do
+			pcall(persistHost, rec)
+		end
+		pcall(persistHost, d.rec)
+		pcall(function()
+			Hanami.Notify("Layout", "Section order updated — save a config to keep it.", 2.5)
+		end)
+	end))
+	-- a config load/apply re-runs every sync, so the saved layout comes back
+	syncs[#syncs + 1] = function()
+		pcall(applySectionOrder)
+	end
+
+	return {
+		register = registerSection,
+		apply = applySectionOrder,
+		beginDrag = function(rec, recSection, outline)
+			sectionDrag = { rec = rec, record = recSection, affected = {} }
+			pcall(function() outline.BackgroundColor3 = Color3.fromRGB(46, 40, 58) end)
+		end,
+	}
+end)()
+
 local function makeSection(host, title)
 	HanamiUI.BUILD_SECTION = title
 	local outline = new("Frame", {
@@ -5678,6 +6094,7 @@ local function makeSection(host, title)
 		BorderSizePixel = 0,
 		LayoutOrder = nextOrder(),
 	})
+	local rec, recSection = Hanami._Sections.register(host, title, outline)
 	local body = new("Frame", {
 		Name = "Body",
 		Parent = outline,
@@ -5721,6 +6138,24 @@ local function makeSection(host, title)
 		TextSize = 13,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	})
+	local grip = new("TextButton", {
+		Parent = header,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -17, 0.5, 0),
+		Size = UDim2.fromOffset(15, 15),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "≡",
+		TextColor3 = TEXT_FAINT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 14,
+	})
+	grip.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			pcall(Hanami._Sections.beginDrag, rec, recSection, outline)
+		end
+	end)
 	local minGlyph = new("TextButton", {
 		Parent = header,
 		AnchorPoint = Vector2.new(1, 0.5),
@@ -6364,6 +6799,7 @@ local function makePage(name)
 		PaddingLeft = UDim.new(0, 12),
 		PaddingRight = UDim.new(0, 8),
 	})
+	pcall(function() page:SetAttribute("SectionHost", "page:" .. name) end)
 	pages[name] = page
 	return page
 end
@@ -6392,7 +6828,9 @@ local function twoColumns(page)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 	})
-	for _, col in ipairs({ colL, colR }) do
+	local pageName = tostring(page.Name)
+	for index, col in ipairs({ colL, colR }) do
+		pcall(function() col:SetAttribute("SectionHost", pageName .. ":" .. (index == 1 and "L" or "R")) end)
 		new("UIListLayout", {
 			Parent = col,
 			FillDirection = Enum.FillDirection.Vertical,
@@ -6486,6 +6924,7 @@ do
 
 	local killpopup = makeSection(colR, "Kill popup")
 	makeToggle(killpopup, "Kill popup", "kill_popup_enabled")
+	makeToggle(killpopup, "Spawn on victim's head", "kill_popup_at_head")
 	makeSlider(killpopup, "Popup size", "kill_popup_scale", 0.5, 2.5, 0.1, "x")
 	makeSlider(killpopup, "Popup X position", "kill_popup_x", 0, 100, 1, "%")
 	makeSlider(killpopup, "Popup Y position", "kill_popup_y", 0, 100, 1, "%")
@@ -6494,7 +6933,7 @@ do
 	makeButton(killpopup, "Test kill popup", function()
 		if Hanami.KillPopup then Hanami.KillPopup(true) end
 	end)
-	makeLabel(killpopup, "Shows the skull decal (16780435391) with your kill streak: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL -> PENTA KILL -> DEVIOUSS!!, then resets. Players and range dummies only — never NPCs. Re-pops on every kill; fades 2s after your last kill. Sounds: First Blood, Double, Triple, Multi/Penta (same asset), Devious!! — adjust where it appears, how large it is and the volume above.")
+	makeLabel(killpopup, "Skull burst blows up on the victim's head + fraktur kill streak pops near your FOV with a random offset: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL -> PENTA KILL -> DEVIOUSS!!, then resets. Players and range dummies only — never NPCs. Fades 2s after your last kill. X/Y sliders only apply when head spawn is off. Sounds: First Blood, Double, Triple, Multi, Devious!!.")
 
 end
 
@@ -6915,6 +7354,41 @@ do
 			rig = model
 		end)
 
+		if not rig then
+			-- web call blocked/failed: construct a classic dummy in code so the
+			-- preview always renders something instead of an empty panel
+			pcall(function()
+				local m = Instance.new("Model")
+				m.Name = "HanamiPreviewRig"
+				local skin = Color3.fromRGB(212, 184, 150)
+				local shirt = Color3.fromRGB(96, 70, 140)
+				local function part(name, size, cf, color, shape)
+					local pt = Instance.new("Part")
+					pt.Name = name
+					pt.Size = size
+					pt.CFrame = cf
+					pt.Anchored = true
+					pt.CanCollide = false
+					pt.Material = Enum.Material.SmoothPlastic
+					pt.Color = color
+					if shape then pt.Shape = shape end
+					pt.Parent = m
+					return pt
+				end
+				local hrp = part("HumanoidRootPart", Vector3.new(2, 2, 1), CFrame.new(0, 3, 0), Color3.fromRGB(40, 40, 44))
+				hrp.Transparency = 1
+				part("Torso", Vector3.new(2, 2, 1), CFrame.new(0, 3, 0), shirt)
+				part("Head", Vector3.new(1.25, 1.25, 1.25), CFrame.new(0, 4.55, 0), skin, Enum.PartType.Ball)
+				part("Left Arm", Vector3.new(1, 2, 1), CFrame.new(-1.65, 3, 0), shirt)
+				part("Right Arm", Vector3.new(1, 2, 1), CFrame.new(1.65, 3, 0), shirt)
+				part("Left Leg", Vector3.new(1, 2, 1), CFrame.new(-0.62, 0.75, 0), Color3.fromRGB(52, 52, 66))
+				part("Right Leg", Vector3.new(1, 2, 1), CFrame.new(0.62, 0.75, 0), Color3.fromRGB(52, 52, 66))
+				m.PrimaryPart = hrp
+				m.Parent = worldModel
+				rig = m
+			end)
+		end
+
 		-- chams for the preview rig: a Highlight adorned to the rig inside the
 		-- WorldModel (ViewportFrames render Highlights), driven by the esp_chams* flags
 		local pvCham = Instance.new("Highlight")
@@ -6952,13 +7426,14 @@ do
 
 		-- ===== tick: orbit camera, sim HP, project rig → 2D overlay =====
 		local pvAngle = 0.8
+		local pvClock = 0
 		local function tick(dt)
 			-- menu closed: the frame doesn't render anyway — skip ALL work
 			-- (orbit writes + footer text + projection). menu open: 30 Hz.
 			local menuIsOpen = false
 			pcall(function() menuIsOpen = outline and outline.Visible == true end)
 			if not menuIsOpen then return end
-			pvClock = (pvClock or 0) + (tonumber(dt) or 0.016)
+			pvClock = pvClock + (tonumber(dt) or 0.016)
 			if pvClock < 1/30 then return end
 			local dv = pvClock
 			pvClock = 0
@@ -6966,7 +7441,7 @@ do
 			if pvAbs.X < 8 then return end -- panel collapsed
 			pvAngle = pvAngle + dv * 0.35
 			local target = Vector3.new(0, 2.7, 0)
-			local radius = 7.8
+			local radius = clamp(tonumber(Flags.esp_preview_zoom) or 5.2, 3, 10)
 			local camY = target.Y + 1.1 + math.sin(os.clock() * 0.6) * 0.2
 			pvCam.CFrame = CFrame.lookAt(
 				Vector3.new(math.cos(pvAngle) * radius, camY, math.sin(pvAngle) * radius),
@@ -7149,6 +7624,7 @@ do
 		-- live render loop (RenderStepped, like the rest of the HUD)
 		trackConnection(RunService.RenderStepped:Connect(tick))
 	end
+	makeSlider(previewSec, "Preview zoom", "esp_preview_zoom", 3, 10, 0.1, " studs")
 
 	local s2 = makeSection(colR, "Render")
 	makeToggle(s2, "Distance", "esp_distance")
@@ -8490,6 +8966,12 @@ local capturingKey = false
 local keyValueText
 
 local menuSection = makeSection(settingsPage, "Menu")
+makeButton(menuSection, "Reset section layout", function()
+	setFlag("section_order", {}, true)
+	pcall(Hanami._Sections.apply)
+	pcall(function() Hanami.Notify("Layout", "Section order reset to default. Save a config to keep it.", 3) end)
+end)
+makeLabel(menuSection, "Tip: drag any section by the ≡ grip in its title bar to re-order it — the layout is stored per config.")
 do
 	local row = baseRow(menuSection, 24)
 	new("TextLabel", {
@@ -13618,4 +14100,5 @@ if IS_MOBILE then
 end
 end)()
 
+pcall(Hanami._Sections.apply)
 return Hanami
