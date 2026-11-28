@@ -467,6 +467,10 @@ local DEFAULTS = {
 	speed_studs = 5,  -- capped 1–10 extra studs
 	spider = false,
 	freecam = false,
+	-- Viewers & Detectors (embeds land in a future update — flags arm now)
+	target_info_viewer = false,
+	inventory_viewer = false,
+	staff_detector = false,
 	-- Settings
 	notifications = true,
 	hit_marker_enabled = true,
@@ -2440,6 +2444,12 @@ do
 	local s2 = makeSection(colR, "Camera")
 	makeToggle(s2, "Freecam", "freecam")
 	makeLabel(s2, "Speed is capped to 1–10 extra studs. Behavior is yours to wire via Hanami.OnFlag.")
+
+	local s3 = makeSection(colR, "Viewers & Detectors")
+	makeToggle(s3, "Target Info Viewer", "target_info_viewer")
+	makeToggle(s3, "Inventory Viewer", "inventory_viewer")
+	makeToggle(s3, "Staff detector", "staff_detector")
+	makeLabel(s3, "Embeds ship in a future drop. These toggles arm now; the modules attach via Hanami.OnFlag when they land.")
 end
 
 -- ============ Settings ============
