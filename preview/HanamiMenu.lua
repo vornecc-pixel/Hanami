@@ -9709,15 +9709,24 @@ end)()
 	-- equipped gun snapshot: name + live attributes (Range/BulletSpeed/Gravity).
 	-- Every bullet gun in the dump carries GunId, all bullet guns use G=35,
 	-- Crossbow G=18, Nailgun G=30 — read at runtime, never hardcoded.
+	-- Bow-like tools (same predicate as the arc overlay) are NOT guns.
+	-- Double Barrel Shotgun / Boomhandle carry no attributes at all: they are
+	-- returned with range=nil ("no data") so the label can say so honestly
+	-- instead of pretending a limit that doesn't exist.
 	local function equippedGun()
 		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
 		if not tool then return nil end
-		local gid = tool:GetAttribute("GunId")
-		if gid == nil then return nil end
-		local range = tonumber(tool:GetAttribute("Range")) or 700
-		local speed = tonumber(tool:GetAttribute("BulletSpeed")) or 1071
-		local grav = tonumber(tool:GetAttribute("BulletGravity")) or 35
-		return { name = tool.Name, range = range, speed = speed, gravity = grav, tool = tool }
+		if tool:GetAttribute("BowStyle") ~= nil or tool:FindFirstChild("BowClient") ~= nil
+			or tool:GetAttribute("NockTime") ~= nil
+			or tool.Name == "Hunting Bow" or tool.Name == "Compound Bow"
+			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe" then
+			return nil
+		end
+		local range = tonumber(tool:GetAttribute("Range"))
+		local speed = tonumber(tool:GetAttribute("BulletSpeed"))
+		local grav = tonumber(tool:GetAttribute("BulletGravity"))
+		return { name = tool.Name, gunId = tool:GetAttribute("GunId"),
+			range = range, speed = speed or 1000, gravity = grav or 35, tool = tool }
 	end
 
 	local function getTarget()
@@ -10090,7 +10099,10 @@ end)()
 				end
 				local tgtR = _saTarget
 				local msg, col
-				if tgtR and tgtR.part and tgtR.part.Parent then
+				if g.range == nil then
+					msg = string.format("%s   NO RANGE DATA   HEAD", g.name)
+					col = Color3.fromRGB(200, 200, 210)
+				elseif tgtR and tgtR.part and tgtR.part.Parent then
 					local headPart = (tgtR.model and tgtR.model:FindFirstChild("Head")) or tgtR.part
 					local d = (cam2.CFrame.Position - headPart.Position).Magnitude
 					local inRange = d <= g.range
@@ -10258,7 +10270,7 @@ pcall(installBowHeldView)
 							local aimPart = (head and head:IsA("BasePart") and head) or tgt.part
 							local livePoint = (aimPart and aimPart.Parent and aimPart.Position) or tgt.point
 							local dist = (livePoint - origin).Magnitude
-							if g and dist > g.range + 1e-3 then
+							if g and g.range and dist > g.range + 1e-3 then
 								return old(self, ...) -- out of the gun's limit: untouched
 							end
 							local gunSpeed = (g and g.speed) or 1000
