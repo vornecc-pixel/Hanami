@@ -506,6 +506,8 @@ local DEFAULTS = {
 	range_hud = true,
 	-- Shoot while running: pins FirearmsClient sprint blend below the 0.5 shot-gate
 	shoot_while_running = false,
+	-- Universal Checker: 2 Hz frame-cost sampler + Settings panel
+	checker_enabled = true,
 	-- Arsenal: viewmodel chams (Sci-Fi materials, hands/gun independent)
 	vm_hand_chams = false,
 	vm_gun_chams = false,
@@ -1013,6 +1015,62 @@ local function later(sec, fn)
 	if type(fn) ~= "function" then return end
 	delayedQueue[#delayedQueue + 1] = { at = os.clock() + (tonumber(sec) or 0), fn = fn }
 end
+
+-- ============ universal checker (frame-cost profiler) — own scope, main
+-- chunk is at the 200-local cap. Every per-frame loop wrapped in perf.wrap
+-- accumulates wall time here; the Settings > Universal Checker panel reads
+-- it back at 2 Hz: which subsystem is eating the frame, and by how much.
+Hanami.Perf = (function()
+	local Perf = { order = {}, total = {}, count = {}, worst = {}, acc = {}, errors = {} }
+	local perfUnpack = unpack or (table and table.unpack)
+	local function perfTick(name, dt)
+		if not name then return end
+		local t = Perf.total[name]
+		if not t then
+			Perf.total[name], Perf.count[name], Perf.worst[name], Perf.acc[name] = dt, 1, dt, dt
+			Perf.order[#Perf.order + 1] = name
+			return
+		end
+		Perf.total[name] = t + dt
+		Perf.count[name] = Perf.count[name] + 1
+		Perf.acc[name] = (Perf.acc[name] or 0) + dt
+		if dt > Perf.worst[name] then Perf.worst[name] = dt end
+	end
+	local function perfWrap(name, fn)
+		return function(...)
+			local t0 = os.clock()
+			local results = { pcall(fn, ...) }
+			perfTick(name, os.clock() - t0)
+			if results[1] then
+				return perfUnpack(results, 2)
+			end
+			Perf.errors[name] = (Perf.errors[name] or 0) + 1
+			error(results[2], 0)
+		end
+	end
+	local function perfRows()
+		local out, grand = {}, 0
+		for _, name in ipairs(Perf.order) do
+			local acc = Perf.acc[name] or 0
+			grand = grand + acc
+			out[#out + 1] = {
+				name = name,
+				windowMs = acc * 1000,
+				avg = (Perf.count[name] and Perf.count[name] > 0) and (Perf.total[name] / Perf.count[name]) * 1000 or 0,
+				worst = (Perf.worst[name] or 0) * 1000,
+				errors = Perf.errors[name] or 0,
+			}
+			Perf.acc[name] = 0
+			Perf.count[name] = 0
+		end
+		table.sort(out, function(a, b) return a.windowMs > b.windowMs end)
+		return out, grand * 1000
+	end
+	local function perfReset()
+		Perf.total, Perf.count, Perf.worst, Perf.acc, Perf.errors = {}, {}, {}, {}, {}
+	end
+	return { wrap = perfWrap, tick = perfTick, rows = perfRows, reset = perfReset }
+end)()
 
 -- ============ window chrome ============
 -- outer chrome 40 -> inner inline 60 -> body 20 with the dot-grid pattern,
@@ -3918,7 +3976,7 @@ pcall(applyHudFlags) -- boot-time: sized/visible per saved config defaults
 
 -- ─── main loop ───────────────────────────────────────────────────────────────
 if RunServiceE and RunServiceE.RenderStepped then
-	trackConnection(RunServiceE.RenderStepped:Connect(function(dt)
+	trackConnection(RunServiceE.RenderStepped:Connect(Hanami.Perf.wrap("HUD + ESP", function(dt)
 		if not lifecycle.alive or unloaded then return end
 
 		-- window minimized/unfocused: crawl unless the user disabled it
@@ -4257,7 +4315,7 @@ if RunServiceE and RunServiceE.RenderStepped then
 			end
 		end
 		end -- 30 Hz HUD section (hudDt gate)
-	end))
+	end)))
 end
 -- draggable HUD panels (header strips; the card's rest spot survives hide/show)
 local cardHandle = new("Frame", {
@@ -5186,7 +5244,7 @@ do
 
 	-- Heartbeat driver: sigil spin, shake decay, landing pulses, 2 s fade
 	if RunServiceE and RunServiceE.Heartbeat then
-		trackConnection(RunServiceE.Heartbeat:Connect(function(dt)
+		trackConnection(RunServiceE.Heartbeat:Connect(Hanami.Perf.wrap("Kill popup", function(dt)
 			if not popup.Visible then
 				fadeStart = nil
 				return
@@ -5271,7 +5329,7 @@ do
 				tween(haloStroke, { Transparency = 1 }, 0.35, Enum.EasingStyle.Quad)
 				tween(scale, { Scale = 1.12 }, 0.35, Enum.EasingStyle.Quad)
 			end
-		end))
+		end)))
 	end
 
 	-- skull asset diagnostic: one-shot, 2.5 s after load
@@ -5719,6 +5777,7 @@ UI.TIPS = {
 	ragebot_enabled = "Ragebot: no FOV limit at all — nearest living enemy wins, even behind you (the claim uses the part's real position, not your camera). Turning this ON auto-enables every Silent Aim toggle (bow bundle only in Snap on shot mode), every gun mod and full RPM (1200).",
 	range_hud = "Shows OUT OF RANGE (red) under the crosshair when your Silent Aim lock is beyond the equipped gun's Range attribute, and IN RANGE AGAIN (green) for 1.5 s when it comes back. Hidden when there is no lock or the gun has no Range attribute.",
 	shoot_while_running = "Lets you fire while sprinting: the character's Sprinting attribute makes the sprint blend in FirearmsClient rise toward 1, and at 0.5+ the game cancels the pending click and skips tryShoot(). This pins the blend to 0 every frame — the sprint gate never trips and the gun stays raised.",
+	checker_enabled = "Settings > Universal Checker: live per-subsystem frame cost (ms, worst call, errors) plus FPS/frame/ping/heap for the whole frame. If every row is ~0 and FPS is still low, the lag is the game or the executor — not Hanami. Copy report puts the last sample on the clipboard.",
 	vm_hand_chams = "Applies the Sci-Fi material to your first-person hand viewmodel.",
 	vm_gun_chams = "Applies the Sci-Fi material to your gun viewmodel (and your held tool in third person).",
 	vm_hand_material = "Sci-Fi material for your hands (17 materials, e.g. ForceField = animated energy shield).",
@@ -7927,7 +7986,7 @@ do
 		-- unload path: trackConnection runs every registered Disconnect on unload
 		trackConnection({ Disconnect = cleanupPreview })
 		-- live render loop (RenderStepped, like the rest of the HUD)
-		trackConnection(RunService.RenderStepped:Connect(tick))
+		trackConnection(RunService.RenderStepped:Connect(Hanami.Perf.wrap("ESP preview", tick)))
 	end
 	makeSlider(previewSec, "Preview zoom", "esp_preview_zoom", 4, 12, 0.1, " studs")
 
@@ -8914,6 +8973,167 @@ local settingsPage = makePage("Settings")
 	local perfSection = makeSection(settingsPage, "Performance")
 	makeToggle(perfSection, "Low FPS on minimize", "low_fps_on_minimize")
 	makeLabel(perfSection, "When the game window loses focus or is minimized, the HUD crawls to 4 updates per second. Full rate resumes the moment you refocus.")
+end)()
+
+;(function() -- Universal Checker: own scope to keep the main chunk under the cap
+	local checkerSec = makeSection(settingsPage, "Universal Checker")
+	makeToggle(checkerSec, "Enable checker", "checker_enabled")
+	makeLabel(checkerSec, "Frame-cost report for every per-frame loop in the script. Rows are Hanami subsystems; the header shows the whole frame (FPS, frame time, ping, Lua heap). If Hanami is idle and the FPS is still low, the lag is the game or the executor — not the menu. Samples at 2 Hz.")
+
+	local head = new("TextLabel", {
+		Parent = checkerSec,
+		Size = UDim2.new(1, 0, 0, 15),
+		BackgroundTransparency = 1,
+		Text = "sampling…",
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = nextRow(),
+	})
+
+	local ROWS = { "HUD + ESP", "Silent Aim overlay", "SA scan", "Triggerbot", "Skin/viewmodel refresh", "Weapon mods apply", "Weapon swap scan", "Kill popup", "ESP preview", "Watermark" }
+	local rowRefs = {}
+	for i, name in ipairs(ROWS) do
+		local row = new("Frame", {
+			Parent = checkerSec,
+			Size = UDim2.new(1, 0, 0, 15),
+			BackgroundTransparency = 1,
+			LayoutOrder = nextRow(),
+		})
+		new("TextLabel", {
+			Parent = row,
+			Size = UDim2.fromOffset(168, 15),
+			BackgroundTransparency = 1,
+			Text = name,
+			TextColor3 = TEXT_DIM,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		local barBg = new("Frame", {
+			Parent = row,
+			Position = UDim2.fromOffset(172, 3),
+			Size = UDim2.new(1, -244, 0, 9),
+			BackgroundColor3 = Color3.fromRGB(30, 30, 30),
+			BorderSizePixel = 0,
+		})
+		new("UICorner", { Parent = barBg, CornerRadius = UDim.new(1, 0) })
+		local fill = new("Frame", {
+			Parent = barBg,
+			Size = UDim2.new(0, 0, 1, 0),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0,
+		})
+		new("UICorner", { Parent = fill, CornerRadius = UDim.new(1, 0) })
+		local msLabel = new("TextLabel", {
+			Parent = row,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, 0, 0, 0),
+			Size = UDim2.fromOffset(66, 15),
+			BackgroundTransparency = 1,
+			Text = "0.00 ms",
+			TextColor3 = TEXT_FAINT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 10,
+			TextXAlignment = Enum.TextXAlignment.Right,
+		})
+		rowRefs[name] = { fill = fill, ms = msLabel }
+	end
+
+	local verdict = new("TextLabel", {
+		Parent = checkerSec,
+		Size = UDim2.new(1, 0, 0, 14),
+		BackgroundTransparency = 1,
+		Text = "warming up…",
+		TextColor3 = TEXT_DIM,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = nextRow(),
+	})
+	local lastSnapshot = nil
+	makeButton(checkerSec, "Copy report", function()
+		local snap2 = lastSnapshot
+		local lines = { "OV-X Universal Checker — " .. (head.Text or "no data yet") }
+		if snap2 then
+			for _, r in ipairs(snap2) do
+				lines[#lines + 1] = string.format("%-24s window %.2f ms | avg %.2f ms | worst %.2f ms | errors %d", r.name, r.windowMs, r.avg, r.worst, r.errors)
+			end
+		else
+			lines[#lines + 1] = "no samples yet — open the menu for 2+ seconds"
+		end
+		local text = table.concat(lines, "\n")
+		if type(setclipboard) == "function" then
+			pcall(setclipboard, text)
+			pcall(function() Hanami.Notify("Checker", "Report copied to clipboard.", 2) end)
+		else
+			print("[OV-X Universal Checker]\n" .. text)
+			pcall(function() Hanami.Notify("Checker", "No clipboard API — report printed to console.", 3) end)
+		end
+	end)
+	makeButton(checkerSec, "Reset counters", function()
+		Hanami.Perf.reset()
+		pcall(function() Hanami.Notify("Checker", "Counters reset.", 1.5) end)
+	end)
+
+	-- sampling state (2 Hz)
+	local fpsSmooth = 60
+	local function pingMs()
+		local okG, gp = pcall(function() return LocalPlayer:GetNetworkPing() end)
+		if okG and type(gp) == "number" and gp >= 0 then return gp * 1000 end
+		return nil
+	end
+	local acc = 0
+	local frames = 0
+	trackConnection(RunServiceE.Heartbeat:Connect(function(dt)
+		local d = tonumber(dt) or 0
+		if d > 0 then fpsSmooth = fpsSmooth + ((1 / d) - fpsSmooth) * 0.08 end
+		frames = frames + 1
+		acc = acc + d
+		if acc < 0.5 then return end
+		acc = 0
+		local snap = { fps = fpsSmooth, frames = frames }
+		frames = 0
+		if not Flags.checker_enabled then return end
+		local out, grand = Hanami.Perf.rows()
+		lastSnapshot = out
+		local grandPerFrame = (snap.frames > 0) and (grand / snap.frames) or grand
+		local msFrame = 1000 / math.max(snap.fps, 1)
+		local heapKb = collectgarbage("count") or 0
+		local heapMb = heapKb / 1024
+		local ping = pingMs()
+		head.Text = string.format("%d FPS · %.1f ms/frame · %s ping · heap %.1f MB · Hanami ≈ %.2f ms/frame",
+			math.floor(snap.fps + 0.5), msFrame, ping and string.format("%d ms", math.floor(ping + 0.5)) or "-- ms", heapMb, grandPerFrame)
+		local byName = {}
+		local maxMs = 0.001
+		for _, r in ipairs(out) do
+			byName[r.name] = r
+			if r.windowMs > maxMs then maxMs = r.windowMs end
+		end
+		local top = out[1]
+		for name, ref in pairs(rowRefs) do
+			local r = byName[name]
+			if r and r.windowMs > 0 then
+				ref.fill.Size = UDim2.new(clamp(r.windowMs / maxMs, 0, 1), 0, 1, 0)
+				ref.ms.Text = string.format("%.2f ms", r.avg)
+				ref.fill.BackgroundColor3 = (r.windowMs > 8 and Color3.fromRGB(236, 74, 64)) or (r.windowMs > 3 and Color3.fromRGB(240, 210, 70)) or ACCENT
+				ref.ms.TextColor3 = TEXT_DIM
+			else
+				ref.fill.Size = UDim2.new(0, 0, 1, 0)
+				ref.ms.Text = "0.00 ms"
+				ref.fill.BackgroundColor3 = ACCENT
+				ref.ms.TextColor3 = TEXT_FAINT
+			end
+		end
+		if top and top.windowMs > 0 then
+			verdict.Text = string.format("Heaviest: %s — %.2f ms of the last window (avg %.2f ms/frame)", top.name, top.windowMs, top.avg)
+			verdict.TextColor3 = (top.windowMs > 8 and Color3.fromRGB(236, 74, 64)) or ACCENT
+		else
+			verdict.Text = "All clear — Hanami is idle this window. Lag = game/executor."
+			verdict.TextColor3 = TEXT_DIM
+		end
+	end))
 end)()
 
 local cfgSection = makeSection(settingsPage, "Configs")
@@ -10089,7 +10309,7 @@ do
 	local RunService = game:GetService("RunService")
 	local fpsSmooth = 60
 	local fpsAccum = 0
-	trackConnection(RunService.Heartbeat:Connect(function(dt)
+	trackConnection(RunService.Heartbeat:Connect(Hanami.Perf.wrap("Watermark", function(dt)
 		if dt > 0 then
 			fpsSmooth = fpsSmooth + ((1 / dt) - fpsSmooth) * 0.08
 		end
@@ -10133,7 +10353,7 @@ do
 				pingLabel.TextColor3 = TEXT_DIM
 			end
 		end
-	end))
+	end)))
 end
 
 -- ============ color wheel (embedded HSV picker) ============
@@ -11517,7 +11737,7 @@ end)()
 		return (ok and m and Vector2.new(m.X or 0, m.Y or 0)) or Vector2.new(0, 0)
 	end
 
-	local function getTarget()
+	local getTarget = Hanami.Perf.wrap("SA scan", function()
 		local ws = workspace
 		if not ws then return nil end
 		local camera = ws.CurrentCamera
@@ -11613,7 +11833,7 @@ end)()
 			end)
 		end
 		return best
-	end
+	end)
 
 	-- overlay drawings: FOV ring, snapline, target crosshair (frame-pooled)
 	local fovRing = new("Frame", {
@@ -11856,7 +12076,7 @@ end)()
 	local remotesCheckAt, coveredCache, coveredAt, coveredFor = 0, true, 0, nil
 	local saFovCache, saCenterCache, saShowCache = nil, nil, nil
 	if RunServiceE and RunServiceE.RenderStepped then
-		trackConnection(RunServiceE.RenderStepped:Connect(function()
+		trackConnection(RunServiceE.RenderStepped:Connect(Hanami.Perf.wrap("Silent Aim overlay", function()
 			local on = saActive and Flags.sa_enabled
 			if not on then
 				fovRing.Visible = false
@@ -11938,7 +12158,7 @@ end)()
 				hideLineOverlays()
 			end
 			pcall(drawArc)
-		end))
+		end)))
 	end
 
 	-- ── BOW AIM VIA shared.HeldViewCFrame (Snap on shot mode only) ──────────
@@ -12335,7 +12555,7 @@ pcall(installBowHeldView)
 			local dx, dy = m.X - vsize.X * 0.5, m.Y - vsize.Y * 0.5
 			return dx * dx + dy * dy > 14400 -- 120 px
 		end
-		trackConnection(RunService.Heartbeat:Connect(function()
+		trackConnection(RunService.Heartbeat:Connect(Hanami.Perf.wrap("Triggerbot", function()
 			local tbOn = Flags.tb_enabled or Flags.smart_tb_enabled
 			if not (hasInput and tbOn) then return end
 			if tbMenuOpen() then return end -- menu is open: triggerbot stays dead
@@ -12385,7 +12605,7 @@ pcall(installBowHeldView)
 			local hold = math.min(0.05, interval * 0.5)
 			if isBow then hold = Flags.wm_instantcharge and 0.15 or 0.7 end
 			fireClick(hold)
-		end))
+		end)))
 		trackConnection({ Disconnect = function()
 			if clicking then pcall(mouse1release) end
 			clicking = false
@@ -12568,7 +12788,7 @@ end)()
 	                   -- tables, so the cache must drop immediately or the
 	                   -- zeroed stats "slip" and recoil comes back
 
-	trackConnection(RunService.Heartbeat:Connect(function()
+	trackConnection(RunService.Heartbeat:Connect(Hanami.Perf.wrap("Weapon mods apply", function()
 		-- instant re-equip detection: when the held tool changes, drop the
 		-- table cache and re-scan now — mods apply on this same frame instead
 		-- of "slipping" back to recoil the moment a gun is re-drawn
@@ -12720,7 +12940,7 @@ end)()
 				end
 			end
 		end
-	end))
+	end)))
 
 	trackConnection({ Disconnect = function()
 		for def in pairs(origDef) do pcall(restore, def) end
@@ -12748,11 +12968,16 @@ end)()
 ;(function()
 	if type(filtergc) ~= "function" then return end
 	local clientTable = nil
-	local scanAt = 0
+	local retryAt = 0
 	local function findClientTable()
 		local now = os.clock()
-		if clientTable and now - scanAt < 5 then return clientTable end
-		scanAt = now
+		-- Once found, the module table never moves: cache it forever. When NOT
+		-- found, retry at 0.5 Hz MAX — the old version re-ran filtergc on every
+		-- single frame, a full-game table scan that floors
+		-- the framerate to single digits.
+		if clientTable then return clientTable end
+		if now < retryAt then return nil end
+		retryAt = now + 2
 		local ok, res = pcall(filtergc, "table", { Keys = { "pendingClick", "sprint" } }, false)
 		if ok and type(res) == "table" then
 			for _, t in ipairs(res) do
@@ -13955,12 +14180,12 @@ end)()
 	-- 10 Hz is plenty: viewmodels/tools change rarely. cam:GetChildren +
 	-- tool:GetDescendants every single frame was the main FPS sink
 	local refreshAt = 0
-	trackConnection(RunService.RenderStepped:Connect(function()
+	trackConnection(RunService.RenderStepped:Connect(Hanami.Perf.wrap("Skin/viewmodel refresh", function()
 		local now = os.clock()
 		if now - refreshAt < 0.1 then return end
 		refreshAt = now
 		pcall(refreshAll)
-	end))
+	end)))
 
 	-- ── bullet tracers ──────────────────────────────────────────────────────
 	local TracerFolder = nil
@@ -14510,7 +14735,7 @@ end)()
 
 	-- weapon-swap detection (held-name change) + initial paint
 	local lastHeldName = nil
-	trackConnection(RunService.RenderStepped:Connect(function()
+	trackConnection(RunService.RenderStepped:Connect(Hanami.Perf.wrap("Weapon swap scan", function()
 		pcall(function()
 			local held = getEquippedWeapon()
 			if held then
@@ -14522,7 +14747,7 @@ end)()
 				lastHeldName = nil
 			end
 		end)
-	end))
+	end)))
 
 	trackConnection({ Disconnect = function()
 		pcall(function() Hanami.RefreshLiveSkins = nil end)
