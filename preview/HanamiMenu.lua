@@ -362,6 +362,15 @@ screenGui.DisplayOrder = 999
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 screenGui.Parent = guiParent
 
+-- ============ lifecycle (true unload) ============
+local lifecycle = { alive = true, connections = {} }
+local function trackConnection(conn)
+	if conn then
+		lifecycle.connections[#lifecycle.connections + 1] = conn
+	end
+	return conn
+end
+
 -- ============ window chrome ============
 -- outer chrome 40 -> inner inline 60 -> body 20 with the dot-grid pattern,
 -- mirroring the reference layout (outline / inline / pattern holder).
@@ -685,7 +694,7 @@ local unloadedHint = new("TextLabel", {
 	Position = UDim2.new(0.5, 0, 0.5, 34),
 	Size = UDim2.fromOffset(460, 18),
 	BackgroundTransparency = 1,
-	Text = "UI UNLOADED — PRESS INS TO RELOAD",
+	Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD",
 	TextColor3 = Color3.fromRGB(109, 109, 109),
 	FontFace = pfont(Enum.FontWeight.Bold),
 	TextSize = 12,
@@ -694,25 +703,30 @@ local unloadedHint = new("TextLabel", {
 })
 unloadedHintRef = unloadedHint
 
+-- true teardown: fade to a farewell screen, kill every service connection,
+-- then destroy the whole GUI tree. Re-running the loader script is the only
+-- way back in (the startup hygiene below destroys any leftover "HanamiMenu").
 local function showUnloaded()
+	if not lifecycle.alive then
+		return
+	end
+	lifecycle.alive = false
 	unloaded = true
-	hideWindow()
+	unloadedHintRef.Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD"
 	unloadedGui.Visible = true
 	tween(unloadedGui, { BackgroundTransparency = 0.45 }, 0.25)
-end
-local function hideUnloaded()
-	unloaded = false
-	tween(unloadedGui, { BackgroundTransparency = 1 }, 0.18)
-	task.delay(0.18, function()
-		unloadedGui.Visible = false
-	end)
-	showWindow()
-end
-unloadedGui.InputBegan:Connect(function(input)
-	if unloaded and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-		hideUnloaded()
+	hideWindow()
+	for _, conn in ipairs(lifecycle.connections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
 	end
-end)
+	task.delay(1.5, function()
+		pcall(function()
+			screenGui:Destroy()
+		end)
+	end)
+end
 
 -- disable every feature flag (menu/system flags keep their state)
 local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true }
@@ -969,16 +983,16 @@ local function makeSlider(parent, labelText, flagName, min, max, step, suffix)
 			setFromX(input.Position.X)
 		end
 	end)
-	UserInputService.InputChanged:Connect(function(input)
+	trackConnection(UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			setFromX(input.Position.X)
 		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
+	end))
+	trackConnection(UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = false
 		end
-	end)
+	end))
 	return row
 end
 
@@ -1751,7 +1765,7 @@ unloadBtn.MouseButton1Click:Connect(function()
 end)
 -- live countdown text while armed + auto-expiry
 local RunService = game:GetService("RunService")
-RunService.Heartbeat:Connect(function()
+trackConnection(RunService.Heartbeat:Connect(function()
 	if unloadState ~= "armed" then
 		return
 	end
@@ -1763,9 +1777,9 @@ RunService.Heartbeat:Connect(function()
 	end
 	local remaining = UNLOAD_COOLDOWN - elapsed
 	unloadBtn.Text = remaining > 0 and ("WAIT %ds"):format(math.ceil(remaining)) or "CONFIRM UNLOAD"
-end)
+end))
 makeButton(menuSection, "Disable all", disableAllFeatures)
-makeLabel(menuSection, "Unload asks for a second press (2s cooldown), then fades to the reload screen — press the menu key (or click it) to come back. Disable all turns every feature flag off.")
+makeLabel(menuSection, "Unload asks for a second press (2s cooldown), then actually destroys the UI and every connection — re-run the script to reload. Disable all turns every feature flag off.")
 
 local function prettyKey(k)
 	if not k then
@@ -1781,7 +1795,7 @@ refreshKeyUI = function()
 	keyValueText.TextColor3 = menuKey and BTN_TEXT or TEXT_FAINT
 	footerKey.Text = pretty .. " — toggle menu"
 	if unloadedHintRef then
-		unloadedHintRef.Text = "UI UNLOADED — PRESS " .. pretty .. " TO RELOAD"
+		unloadedHintRef.Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD"
 	end
 end
 
@@ -2085,7 +2099,7 @@ caption.InputBegan:Connect(function(input)
 		windowOrigin = outline.Position
 	end
 end)
-UserInputService.InputChanged:Connect(function(input)
+trackConnection(UserInputService.InputChanged:Connect(function(input)
 	if not draggingWindow then
 		return
 	end
@@ -2093,12 +2107,12 @@ UserInputService.InputChanged:Connect(function(input)
 		local delta = input.Position - dragOrigin
 		outline.Position = UDim2.new(windowOrigin.X.Scale, windowOrigin.X.Offset + delta.X, windowOrigin.Y.Scale, windowOrigin.Y.Offset + delta.Y)
 	end
-end)
-UserInputService.InputEnded:Connect(function(input)
+end))
+trackConnection(UserInputService.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		draggingWindow = false
 	end
-end)
+end))
 
 -- ============ resize grip (bottom-right, syncs ui_width / ui_height) ============
 local grip = new("Frame", {
@@ -2141,7 +2155,7 @@ grip.InputBegan:Connect(function(input)
 		baseHeight = tonumber(Flags.ui_height) or 640
 	end
 end)
-UserInputService.InputChanged:Connect(function(input)
+trackConnection(UserInputService.InputChanged:Connect(function(input)
 	if not resizing then
 		return
 	end
@@ -2150,15 +2164,15 @@ UserInputService.InputChanged:Connect(function(input)
 		setFlag("ui_width", clamp(math.floor((baseWidth + delta.X) / 10 + 0.5) * 10, 520, 940))
 		setFlag("ui_height", clamp(math.floor((baseHeight + delta.Y) / 10 + 0.5) * 10, 400, 760))
 	end
-end)
-UserInputService.InputEnded:Connect(function(input)
+end))
+trackConnection(UserInputService.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		resizing = false
 	end
-end)
+end))
 
 -- ============ menu key ============
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
+trackConnection(UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if input.UserInputType ~= Enum.UserInputType.Keyboard then
 		return
 	end
@@ -2181,7 +2195,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 	if menuKey and input.KeyCode == menuKey then
 		if unloaded then
-			hideUnloaded()
+			return -- dying — re-run the script to reload
 		elseif outline.Visible then
 			hideWindow()
 		else
@@ -2189,7 +2203,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 			Hanami.Notify("Menu", "Menu shown", 1.4)
 		end
 	end
-end)
+end))
 
 -- ============ watermark (stays visible when menu is hidden) ============
 local watermark = new("Frame", {
@@ -2253,7 +2267,7 @@ do
 	local RunService = game:GetService("RunService")
 	local fpsSmooth = 60
 	local fpsAccum = 0
-	RunService.Heartbeat:Connect(function(dt)
+	trackConnection(RunService.Heartbeat:Connect(function(dt)
 		if dt > 0 then
 			fpsSmooth = fpsSmooth + ((1 / dt) - fpsSmooth) * 0.08
 		end
@@ -2262,12 +2276,12 @@ do
 			fpsAccum = 0
 			fpsLabel.Text = string.format("%d FPS", math.floor(fpsSmooth + 0.5))
 		end
-	end)
+	end))
 end
 
 -- ============ ambient glow loop ============
 task.spawn(function()
-	while true do
+	while lifecycle.alive do
 		local t = os.clock()
 		for _, refs in pairs(sideButtons) do
 			if refs.glow.Visible then
