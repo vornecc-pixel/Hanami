@@ -9440,7 +9440,10 @@ pcall(installBowHeldView)
 		local orig
 		local ok = pcall(function()
 			orig = hookfunction(target, newcclosure(function(self, origin, dir, ...)
-				if Flags.pkt_nospread and typeof(origin) == "Vector3" and typeof(dir) == "Vector3"
+				if (not lifecycle.alive) or (not Flags.pkt_nospread) then
+					return orig(self, origin, dir, ...)
+				end
+				if typeof(origin) == "Vector3" and typeof(dir) == "Vector3"
 					and (os.clock() - saRedirectAt) >= 0.5 then
 					local base = heldViewBase()
 					if base then
@@ -9533,8 +9536,15 @@ pcall(installBowHeldView)
 			return old(self, ...)
 		end))
 	end
-	-- remotes resolve lazily inside the hook (FIRE_REMOTE/HIT_REMOTE are
-	-- watched upvalues); no retry loop needed beyond the 1Hz watchers above.
+	trackConnection({ Disconnect = function()
+		-- make the whole aim path inert: hooks stay installed but no-op, so a
+		-- re-executed copy of the menu can't double-redirect packets
+		saActive = false
+		if bowHVTarget and bowOrigHV and type(restorefunction) == "function" then
+			pcall(restorefunction, bowOrigHV, bowHVTarget)
+		end
+		bowOrigHV, bowHVTarget, bowHvDone = nil, nil, false
+	end })
 end)()
 
 -- ============================ WEAPON MODS ============================
@@ -9722,6 +9732,20 @@ end)()
 			end
 		end
 	end))
+
+	trackConnection({ Disconnect = function()
+		for def in pairs(origDef) do pcall(restore, def) end
+		for def, m in pairs(origMover) do
+			if type(def.moverInfo) == "table" and type(m) == "table" then
+				for k, v in pairs(m) do def.moverInfo[k] = v end
+			end
+		end
+		for k in pairs(origMover) do origMover[k] = nil end
+		for tool, ro in pairs(rangeOrig) do
+			if ro then pcall(function() tool:SetAttribute("Range", ro) end) end
+		end
+		for k in pairs(rangeOrig) do rangeOrig[k] = nil end
+	end })
 end)()
 
 -- ============================ COMBAT TOOLS ============================
@@ -10226,7 +10250,7 @@ end)()
 		if not hum then return end
 		pcall(function()
 			killWatchConn = hum.Died:Connect(function()
-				if os.clock() < killWindowUntil then playHitsound("kill") end
+				if lifecycle.alive and os.clock() < killWindowUntil then playHitsound("kill") end
 			end)
 		end)
 	end))
