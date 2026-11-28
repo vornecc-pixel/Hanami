@@ -2442,12 +2442,15 @@ local function skeletonLines(c)
 end
 
 local lastEspAt = 0
+local espFrame = 0
 local function renderESP()
-	-- the layer redraws at 30 Hz; property writes are diffed so a static
+	-- the layer redraws at 25 Hz; property writes are diffed so a static
 	-- frame costs nothing but the projection maths
 	local now = os.clock()
-	if now - lastEspAt < 0.033 then return end
+	if now - lastEspAt < 0.04 then return end
 	lastEspAt = now
+	espFrame = espFrame + 1
+	local skelDue = (espFrame % 2) == 0 -- skeleton at 12.5 Hz
 
 	local anyEsp = Flags.esp_boxes or Flags.esp_chams or Flags.esp_skeleton
 		or Flags.esp_view_angle or Flags.esp_offscreen_arrows or Flags.esp_tracers
@@ -2507,7 +2510,7 @@ local function renderESP()
 						local vc = visCache[p]
 						if not head then
 							visible = false
-						elseif not vc or (now - vc.at) > 0.25 then
+						elseif not vc or (now - vc.at) > 0.35 then
 							visible = losVisible(c, head.Position)
 							visCache[p] = { v = visible, at = now }
 						else
@@ -2665,8 +2668,8 @@ local function renderESP()
 								end
 							end
 
-							if onScreen and dist <= 1600 then
-								if skelOn then
+							if onScreen and dist <= 1200 then
+								if skelOn and skelDue then
 									for _, seg in ipairs(skeletonLines(c)) do
 										if usedLine >= LINE_POOL then break end
 										local a = cam:WorldToViewportPoint(seg.a.Position)
@@ -3028,6 +3031,8 @@ syncs[#syncs + 1] = applyHudFlags
 pcall(applyHudFlags) -- boot-time: sized/visible per saved config defaults
 
 -- ─── main loop ───────────────────────────────────────────────────────────────
+local cardAt, cardSlowAt, weaponAt, crossAt = 0, 0, 0, 0
+local crossM, crossT, crossP = nil, nil, nil
 if RunServiceE and RunServiceE.RenderStepped then
 	trackConnection(RunServiceE.RenderStepped:Connect(function(dt)
 		if not lifecycle.alive or unloaded then return end
@@ -3045,33 +3050,38 @@ if RunServiceE and RunServiceE.RenderStepped then
 			for _, f in ipairs(vig) do f.BackgroundTransparency = 1 - a end
 		end
 
-		-- own weapon
-		local equipped = char and char:FindFirstChildOfClass("Tool")
-		if equipped then
-			weaponName.Visible = true
-			setText(weaponName, string.upper(equipped.Name))
-			local sheet, off = iconFor(equipped.Name)
-			setIcon(ownIcon, sheet, off)
-			local cond = toolCondition(equipped)
-			if cond then
-				condNum.Visible = true
-				condBarBg.Visible = true
-				setText(condNum, string.format("%d%%", math.floor(cond + 0.5)))
-				condNum.TextColor3 = hpColor(cond / 100)
-				condBarFill.Size = UDim2.new(clamp(cond / 100, 0, 1), 0, 1, 0)
-				condBarFill.BackgroundColor3 = condNum.TextColor3
+		-- own weapon (5 Hz is plenty; reads attributes + tool each tick)
+		if now - weaponAt >= 0.2 then
+			weaponAt = now
+			local equipped = char and char:FindFirstChildOfClass("Tool")
+			if equipped then
+				weaponName.Visible = true
+				setText(weaponName, string.upper(equipped.Name))
+				local sheet, off = iconFor(equipped.Name)
+				setIcon(ownIcon, sheet, off)
+				local cond = toolCondition(equipped)
+				if cond then
+					condNum.Visible = true
+					condBarBg.Visible = true
+					setText(condNum, string.format("%d%%", math.floor(cond + 0.5)))
+					condNum.TextColor3 = hpColor(cond / 100)
+					condBarFill.Size = UDim2.new(clamp(cond / 100, 0, 1), 0, 1, 0)
+					condBarFill.BackgroundColor3 = condNum.TextColor3
+				else
+					condNum.Visible = false
+					condBarBg.Visible = false
+				end
 			else
+				weaponName.Visible = false
+				ownIcon.Visible = false
 				condNum.Visible = false
 				condBarBg.Visible = false
 			end
-		else
-			weaponName.Visible = false
-			ownIcon.Visible = false
-			condNum.Visible = false
-			condBarBg.Visible = false
-		end
+			end
 
 		-- target resolution: pinned > forced > crosshair
+		-- (the crosshair ray is cached for 50ms — pinned/forced paths stay live)
+		local now = os.clock()
 		local wantTarget = Flags.target_info_viewer or Flags.inventory_viewer or Flags.esp_boxes
 		local model, thum, hitPos
 
@@ -3094,7 +3104,13 @@ if RunServiceE and RunServiceE.RenderStepped then
 		end
 
 		if not model and wantTarget then
-			model, thum, hitPos = crosshairTarget()
+			if now - crossAt >= 0.05 then
+				crossAt = now
+				crossM, crossT, crossP = crosshairTarget()
+			end
+			model, thum, hitPos = crossM, crossT, crossP
+		elseif not wantTarget then
+			crossM, crossT, crossP = nil, nil, nil
 		end
 
 		currentModel = model
@@ -3118,101 +3134,108 @@ if RunServiceE and RunServiceE.RenderStepped then
 				tween(card, { GroupTransparency = 0, Position = UDim2.new(0.5, 0, 0, CARD_REST) }, 0.18, Enum.EasingStyle.Quad)
 			end
 
-			setText(tName, targetName(model))
-			setText(tHp, string.format("%d/%d HP", math.floor(thum.Health + 0.5), math.floor(thum.MaxHealth + 0.5)))
+			if now - cardAt >= 0.1 then
+				cardAt = now
+				setText(tName, targetName(model))
+				setText(tHp, string.format("%d/%d HP", math.floor(thum.Health + 0.5), math.floor(thum.MaxHealth + 0.5)))
 
-			local dist = 0
-			if cam and hitPos then
-				dist = math.floor((hitPos - cam.CFrame.Position).Magnitude + 0.5)
-			end
-			setText(tDist, dist .. "m")
-
-			local tfrac = clamp(thum.Health / math.max(thum.MaxHealth, 1), 0, 1)
-			tBarFill.Size = UDim2.new(tfrac, 0, 1, 0)
-			tBarFill.BackgroundColor3 = hpColor(tfrac)
-
-			local theirTool = model:FindFirstChildOfClass("Tool")
-			if theirTool then
-				setText(tWeapon, string.upper(theirTool.Name))
-				tWeapon.TextColor3 = TEXT
-				local sheet, off = iconFor(theirTool.Name)
-				setIcon(eqIcon, sheet, off)
-				local c = toolCondition(theirTool)
-				if c then
-					setText(tCond, string.format("%d%%", math.floor(c + 0.5)))
-					tCond.TextColor3 = hpColor(c / 100)
-				else
-					setText(tCond, "")
+				local dist = 0
+				if cam and hitPos then
+					dist = math.floor((hitPos - cam.CFrame.Position).Magnitude + 0.5)
 				end
-			else
-				setText(tWeapon, "UNARMED")
-				tWeapon.TextColor3 = TEXT_FAINT
-				eqIcon.Visible = false
-				setText(tCond, "")
-			end
+				setText(tDist, dist .. "m")
 
-			-- armour: icons only, condition bar when the game exposes one
-			local pieces = armorPieces(model)
-			for i = 1, 12 do
-				local cell = armorCells[i]
-				local piece = pieces[i]
-				if piece then
-					cell.cell.Visible = true
-					local sheet, off = iconFor((string.gsub(piece.Name, "^Armor_", "")))
-					setIcon(cell.icon, sheet, off)
-					local cond = armorCond(piece, currentPlr)
-					if cond then
-						cell.bg.Visible = true
-						cell.fill.Size = UDim2.fromScale(clamp(cond / 100, 0, 1), 1)
-						cell.fill.BackgroundColor3 = hpColor(cond / 100)
+				local tfrac = clamp(thum.Health / math.max(thum.MaxHealth, 1), 0, 1)
+				tBarFill.Size = UDim2.new(tfrac, 0, 1, 0)
+				tBarFill.BackgroundColor3 = hpColor(tfrac)
+
+				local theirTool = model:FindFirstChildOfClass("Tool")
+				if theirTool then
+					setText(tWeapon, string.upper(theirTool.Name))
+					tWeapon.TextColor3 = TEXT
+					local sheet, off = iconFor(theirTool.Name)
+					setIcon(eqIcon, sheet, off)
+					local c = toolCondition(theirTool)
+					if c then
+						setText(tCond, string.format("%d%%", math.floor(c + 0.5)))
+						tCond.TextColor3 = hpColor(c / 100)
 					else
-						cell.bg.Visible = false
+						setText(tCond, "")
 					end
 				else
-					cell.cell.Visible = false
+					setText(tWeapon, "UNARMED")
+					tWeapon.TextColor3 = TEXT_FAINT
+					eqIcon.Visible = false
+					setText(tCond, "")
 				end
-			end
-			armorNone.Visible = (#pieces == 0)
 
-			-- their hot bar: tools in their Backpack
-			local bp = currentPlr and currentPlr:FindFirstChildOfClass("Backpack")
-			local carried = {}
-			if bp then
-				for _, tool in ipairs(bp:GetChildren()) do
-					local isTool
-					pcall(function() isTool = tool:IsA("Tool") end)
-					if isTool and #carried < 6 then table.insert(carried, tool) end
+				-- armour: icons only, condition bar when the game exposes one
+				local slowDue = (now - cardSlowAt) >= 0.5
+				if slowDue then cardSlowAt = now end
+				if slowDue then
+				local pieces = armorPieces(model)
+				for i = 1, 12 do
+					local cell = armorCells[i]
+					local piece = pieces[i]
+					if piece then
+						cell.cell.Visible = true
+						local sheet, off = iconFor((string.gsub(piece.Name, "^Armor_", "")))
+						setIcon(cell.icon, sheet, off)
+						local cond = armorCond(piece, currentPlr)
+						if cond then
+							cell.bg.Visible = true
+							cell.fill.Size = UDim2.fromScale(clamp(cond / 100, 0, 1), 1)
+							cell.fill.BackgroundColor3 = hpColor(cond / 100)
+						else
+							cell.bg.Visible = false
+						end
+					else
+						cell.cell.Visible = false
+					end
 				end
-			end
-			for i = 1, 6 do
-				local cell = hotCells[i]
-				local tool = carried[i]
-				if tool then
-					local sheet, off = iconFor(tool.Name)
-					setIcon(cell.icon, sheet, off)
-					setText(cell.name, string.upper(tool.Name))
-					cell.name.TextColor3 = TEXT
-					cell.cell.BackgroundTransparency = 0.22
+				armorNone.Visible = (#pieces == 0)
+
+				-- their hot bar: tools in their Backpack
+				local bp = currentPlr and currentPlr:FindFirstChildOfClass("Backpack")
+				local carried = {}
+				if bp then
+					for _, tool in ipairs(bp:GetChildren()) do
+						local isTool
+						pcall(function() isTool = tool:IsA("Tool") end)
+						if isTool and #carried < 6 then table.insert(carried, tool) end
+					end
+				end
+				for i = 1, 6 do
+					local cell = hotCells[i]
+					local tool = carried[i]
+					if tool then
+						local sheet, off = iconFor(tool.Name)
+						setIcon(cell.icon, sheet, off)
+						setText(cell.name, string.upper(tool.Name))
+						cell.name.TextColor3 = TEXT
+						cell.cell.BackgroundTransparency = 0.22
+					else
+						cell.icon.Visible = false
+						setText(cell.name, "")
+						cell.cell.BackgroundTransparency = 0.55
+					end
+				end
+				end -- slow card section (armour + hotbar @ 2 Hz)
+
+				local downed = model:GetAttribute("Downed")
+				tDowned.Visible = downed == true
+
+				local st = currentPlr and staffCache[currentPlr]
+				if st and st.tag then
+					tName.TextColor3 = C_STAFF
+					accentBar.BackgroundColor3 = C_STAFF
 				else
-					cell.icon.Visible = false
-					setText(cell.name, "")
-					cell.cell.BackgroundTransparency = 0.55
+					tName.TextColor3 = TEXT
+					accentBar.BackgroundColor3 = ACCENT
 				end
+
+				accentBar.BackgroundTransparency = 0.25 + 0.35 * math.sin(now * 6)
 			end
-
-			local downed = model:GetAttribute("Downed")
-			tDowned.Visible = downed == true
-
-			local st = currentPlr and staffCache[currentPlr]
-			if st and st.tag then
-				tName.TextColor3 = C_STAFF
-				accentBar.BackgroundColor3 = C_STAFF
-			else
-				tName.TextColor3 = TEXT
-				accentBar.BackgroundColor3 = ACCENT
-			end
-
-			accentBar.BackgroundTransparency = 0.25 + 0.35 * math.sin(os.clock() * 6)
 		elseif shown then
 			shown = false
 			tween(card, { GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0, CARD_OFF) }, 0.12, Enum.EasingStyle.Quad)
@@ -4650,6 +4673,7 @@ do
 	makeLabel(s3, "Live overlays from the embedded HUD module — they pin to the screen edges and theme with the menu.")
 
 	local s5 = makeSection(colR, "Item Finder")
+	makeToggle(s5, "Item finder", "item_finder")
 	local finderOutline = new("Frame", {
 		Parent = s5,
 		Size = UDim2.new(1, 0, 0, 24),
