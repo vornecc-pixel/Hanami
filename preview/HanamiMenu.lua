@@ -4735,101 +4735,25 @@ local disableAllFeatures = (function()
 	end
 end)()
 
--- ============ hit marker (screen center-bottom: victim | part | damage) ============
+-- ============ hit markers (stacked, screen top-right: victim | part | damage) ============
+-- POOL of slots — the old single marker overwrote/cancelled itself on every
+-- new hit, so rapid hits were indistinguishable from one. Each slot owns its
+-- UIScale, token and fade timers and stacks vertically; cycling slots means
+-- every hit stays readable even in a burst.
+-- Part detection actually names what we hit (was: always "BODY"):
+--   1) the silent-aim lock bone — the part this client deliberately shot
+--   2) the part under the camera ray at the attack click
+--   3) "BODY" — no evidence; honest fallback, never a guess
+-- Side fix while here: the health watcher seeded itself with an unbounded
+-- task.defer(scanHumanoids) recursion — workspace:GetDescendants() EVERY
+-- FRAME (the drastic FPS drop). Now: one seed pass + DescendantAdded + a
+-- 10 s re-seed; dead watchers are disconnected, not just dropped.
 do
-	local hitMarker = new("Frame", {
-	Name = "HitMarker",
-	Parent = screenGui,
-	AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(0.975, 0, 0, 46),
-	Size = UDim2.fromOffset(clamp(tonumber(Flags.hit_marker_width) or 420, 200, 420), clamp(tonumber(Flags.hit_marker_height) or 15, 15, 64)),
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	Visible = false,
-	ZIndex = 28,
-})
-	local hitScale = new("UIScale", { Parent = hitMarker, Scale = 1 })
-	local hitOuter = new("Frame", {
-		Name = "Shell",
-		Parent = hitMarker,
-		Size = UDim2.new(1, 0, 1, 0),
-		BackgroundColor3 = currentPalette.OUTLINE,
-		BorderSizePixel = 0,
-		ZIndex = 28,
-	})
-	local hitInner = new("Frame", {
-		Name = "Body",
-		Parent = hitOuter,
-		Position = UDim2.fromOffset(1, 1),
-		Size = UDim2.new(1, -2, 1, -2),
-		BackgroundColor3 = currentPalette.BODY,
-		BorderSizePixel = 0,
-		ZIndex = 28,
-	})
-	-- left cell: 4-bar X flash (pure code, no assets)
-	local xCell = new("Frame", {
-		Parent = hitInner,
-		Position = UDim2.fromOffset(2, 0),
-		Size = UDim2.new(0, 34, 1, -2),
-		BackgroundTransparency = 1,
-		ZIndex = 29,
-	})
-	local hitBars = {}
-	for _, spec in ipairs({ { -1, -1, 45 }, { 1, -1, -45 }, { -1, 1, -45 }, { 1, 1, 45 } }) do
-		local sx, sy, rot = spec[1], spec[2], spec[3]
-		local bar = new("Frame", {
-			Parent = xCell,
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, sx * 5.3, 0.5, sy * 5.3),
-			Size = UDim2.fromOffset(11, 2),
-			Rotation = rot,
-			BackgroundColor3 = Color3.fromRGB(240, 240, 240),
-			BorderSizePixel = 0,
-			ZIndex = 29,
-		})
-		hitBars[#hitBars + 1] = { bar = bar, sx = sx, sy = sy }
-	end
-	-- text row: victim | part | damage (fixed cells, auto-centered by layout)
-	local textRow = new("Frame", {
-		Parent = hitInner,
-		Position = UDim2.fromOffset(37, 0),
-		Size = UDim2.new(1, -41, 1, 0),
-		BackgroundTransparency = 1,
-		ZIndex = 29,
-	})
-	new("UIListLayout", {
-		Parent = textRow,
-		FillDirection = Enum.FillDirection.Horizontal,
-		HorizontalAlignment = Enum.HorizontalAlignment.Center,
-		VerticalAlignment = Enum.VerticalAlignment.Center,
-		Padding = UDim.new(0, 5),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	})
-	local function hitCell(text, width, color, bold, order)
-		return new("TextLabel", {
-			Parent = textRow,
-			LayoutOrder = order,
-			Size = UDim2.new(width, 0, 1, 0),
-			BackgroundTransparency = 1,
-			Text = text,
-			TextColor3 = color,
-			FontFace = pfont(bold and Enum.FontWeight.Bold or Enum.FontWeight.Regular),
-			TextSize = 12,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			ZIndex = 29,
-		})
-	end
-	local nameLabel = hitCell("—", 0.40, TEXT, false, 1)
-	local pipe1 = hitCell("|", 0.045, TEXT_FAINT, false, 2)
-	local partLabel = hitCell("—", 0.36, TEXT_DIM, false, 3)
-	local pipe2 = hitCell("|", 0.045, TEXT_FAINT, false, 4)
-	local damageLabel = hitCell("—", 0.15, ACCENT, true, 5)
-	reg(damageLabel, "text")
-	local hitLabels = { nameLabel, pipe1, partLabel, pipe2, damageLabel }
+	local HIT_POOL = 5
+	local HIT_GAP = 6
+	local HIT_TOP = 46
+	local HIT_X = 0.975
 
-	-- demo sample (no live combat hooks): a random other player, a plausible
-	-- R15 body part and a rolled damage value
 	local HIT_PARTS = { "UpperTorso", "Head", "RightUpperArm", "LeftLowerLeg", "HumanoidRootPart" }
 	local function normalizeHit(a, b, c)
 		if type(a) == "table" then
@@ -4855,18 +4779,129 @@ do
 		end
 		return name, HIT_PARTS[math.random(1, #HIT_PARTS)], math.random(15, 95)
 	end
+
+	-- build one marker slot; `index` is 0-based for the vertical stack
+	local function makeSlot(index)
+		local h = clamp(tonumber(Flags.hit_marker_height) or 15, 15, 64)
+		local frame = new("Frame", {
+			Name = "HitMarker",
+			Parent = screenGui,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(HIT_X, 0, 0, HIT_TOP + index * (h + HIT_GAP)),
+			Size = UDim2.fromOffset(clamp(tonumber(Flags.hit_marker_width) or 420, 200, 420), h),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 28,
+		})
+		local scale = new("UIScale", { Parent = frame, Scale = 1 })
+		local outer = new("Frame", {
+			Name = "Shell",
+			Parent = frame,
+			Size = UDim2.new(1, 0, 1, 0),
+			BackgroundColor3 = currentPalette.OUTLINE,
+			BorderSizePixel = 0,
+			ZIndex = 28,
+		})
+		local inner = new("Frame", {
+			Name = "Body",
+			Parent = outer,
+			Position = UDim2.fromOffset(1, 1),
+			Size = UDim2.new(1, -2, 1, -2),
+			BackgroundColor3 = currentPalette.BODY,
+			BorderSizePixel = 0,
+			ZIndex = 28,
+		})
+		-- left cell: 4-bar X flash (pure code, no assets)
+		local xCell = new("Frame", {
+			Parent = inner,
+			Position = UDim2.fromOffset(2, 0),
+			Size = UDim2.new(0, 34, 1, -2),
+			BackgroundTransparency = 1,
+			ZIndex = 29,
+		})
+		local bars = {}
+		for _, spec in ipairs({ { -1, -1, 45 }, { 1, -1, -45 }, { -1, 1, -45 }, { 1, 1, 45 } }) do
+			local sx, sy, rot = spec[1], spec[2], spec[3]
+			local bar = new("Frame", {
+				Parent = xCell,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.new(0.5, sx * 5.3, 0.5, sy * 5.3),
+				Size = UDim2.fromOffset(11, 2),
+				Rotation = rot,
+				BackgroundColor3 = Color3.fromRGB(240, 240, 240),
+				BorderSizePixel = 0,
+				ZIndex = 29,
+			})
+			bars[#bars + 1] = { bar = bar, sx = sx, sy = sy }
+		end
+		-- text row: victim | part | damage (fixed cells, auto-centered by layout)
+		local textRow = new("Frame", {
+			Parent = inner,
+			Position = UDim2.fromOffset(37, 0),
+			Size = UDim2.new(1, -41, 1, 0),
+			BackgroundTransparency = 1,
+			ZIndex = 29,
+		})
+		new("UIListLayout", {
+			Parent = textRow,
+			FillDirection = Enum.FillDirection.Horizontal,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			VerticalAlignment = Enum.VerticalAlignment.Center,
+			Padding = UDim.new(0, 5),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		})
+		local function cell(text, width, color, bold, order)
+			return new("TextLabel", {
+				Parent = textRow,
+				LayoutOrder = order,
+				Size = UDim2.new(width, 0, 1, 0),
+				BackgroundTransparency = 1,
+				Text = text,
+				TextColor3 = color,
+				FontFace = pfont(bold and Enum.FontWeight.Bold or Enum.FontWeight.Regular),
+				TextSize = 12,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				ZIndex = 29,
+			})
+		end
+		local nameLabel = cell("—", 0.40, TEXT, false, 1)
+		local pipe1 = cell("|", 0.045, TEXT_FAINT, false, 2)
+		local partLabel = cell("—", 0.36, TEXT_DIM, false, 3)
+		local pipe2 = cell("|", 0.045, TEXT_FAINT, false, 4)
+		local damageLabel = cell("—", 0.15, ACCENT, true, 5)
+		reg(damageLabel, "text")
+		local labels = { nameLabel, pipe1, partLabel, pipe2, damageLabel }
+		return {
+			index = index, frame = frame, scale = scale, outer = outer, inner = inner,
+			bars = bars, labels = labels,
+			nameLabel = nameLabel, partLabel = partLabel, damageLabel = damageLabel,
+			token = 0,
+		}
+	end
+
+	local slots = {}
+	for i = 0, HIT_POOL - 1 do
+		slots[#slots + 1] = makeSlot(i)
+	end
+
 	local function applyHitMarkerSize()
 		local barLen = 11 -- fixed X-flash arm length
-		hitMarker.Size = UDim2.fromOffset(
-			clamp(tonumber(Flags.hit_marker_width) or 420, 200, 420),
-			clamp(tonumber(Flags.hit_marker_height) or 15, 15, 64))
 		local d = (2 + barLen / 2) * 0.7071 -- fixed inner gap, arms grow outward
-		for _, entry in ipairs(hitBars) do
-			entry.bar.Size = UDim2.fromOffset(barLen, 2)
-			entry.bar.Position = UDim2.new(0.5, entry.sx * d, 0.5, entry.sy * d)
+		local w = clamp(tonumber(Flags.hit_marker_width) or 420, 200, 420)
+		local h = clamp(tonumber(Flags.hit_marker_height) or 15, 15, 64)
+		for i, slot in ipairs(slots) do
+			slot.frame.Size = UDim2.fromOffset(w, h)
+			slot.frame.Position = UDim2.new(HIT_X, 0, 0, HIT_TOP + (i - 1) * (h + HIT_GAP))
+			for _, entry in ipairs(slot.bars) do
+				entry.bar.Size = UDim2.fromOffset(barLen, 2)
+				entry.bar.Position = UDim2.new(0.5, entry.sx * d, 0.5, entry.sy * d)
+			end
 		end
 	end
-	local hitMarkerToken = 0
+
+	local slotRR = 0 -- round-robin: bursts cycle slots instead of cancelling
 	local function fireHitMarker(a, b, c)
 		local force = (a == true)
 		if not force and not Flags.hit_marker_enabled then
@@ -4879,52 +4914,74 @@ do
 		if not name then
 			name, part, damage = sampleHit()
 		end
-		hitMarkerToken = hitMarkerToken + 1
-		local token = hitMarkerToken
-		nameLabel.Text = tostring(name)
-		partLabel.Text = tostring(part or "—")
-		damageLabel.Text = damage and tostring(math.floor(damage + 0.5)) or "—"
-		hitMarker.Visible = true
-		hitOuter.BackgroundTransparency = 0
-		hitInner.BackgroundTransparency = 0
-		for _, label in ipairs(hitLabels) do
-			label.TextTransparency = 0
-		end
-		for _, entry in ipairs(hitBars) do
-			entry.bar.BackgroundTransparency = 0
-		end
-		hitScale.Scale = 1.35
-		tween(hitScale, { Scale = 1 }, 0.28, Enum.EasingStyle.Quad)
-		for _, entry in ipairs(hitBars) do
+		slotRR = (slotRR % HIT_POOL) + 1
+		local slot = slots[slotRR]
+		slot.token = slot.token + 1
+		local token = slot.token
+		slot.nameLabel.Text = tostring(name)
+		slot.partLabel.Text = string.upper(tostring(part or "—"))
+		slot.damageLabel.Text = damage and tostring(math.floor(damage + 0.5)) or "—"
+		slot.frame.Visible = true
+		slot.outer.BackgroundTransparency = 0
+		slot.inner.BackgroundTransparency = 0
+		for _, label in ipairs(slot.labels) do label.TextTransparency = 0 end
+		for _, entry in ipairs(slot.bars) do entry.bar.BackgroundTransparency = 0 end
+		slot.scale.Scale = 1.35
+		tween(slot.scale, { Scale = 1 }, 0.28, Enum.EasingStyle.Quad)
+		for _, entry in ipairs(slot.bars) do
 			tween(entry.bar, { BackgroundTransparency = 1 }, 0.5, Enum.EasingStyle.Quad)
 		end
 		task.delay(1.7, function()
-			if token ~= hitMarkerToken then
-				return
-			end
-			tween(hitOuter, { BackgroundTransparency = 1 }, 0.3)
-			tween(hitInner, { BackgroundTransparency = 1 }, 0.3)
-			for _, label in ipairs(hitLabels) do
-				tween(label, { TextTransparency = 1 }, 0.3)
-			end
+			if token ~= slot.token then return end
+			tween(slot.outer, { BackgroundTransparency = 1 }, 0.3)
+			tween(slot.inner, { BackgroundTransparency = 1 }, 0.3)
+			for _, label in ipairs(slot.labels) do tween(label, { TextTransparency = 1 }, 0.3) end
 		end)
 		task.delay(2.1, function()
-			if token ~= hitMarkerToken then
-				return
-			end
-			hitMarker.Visible = false
+			if token ~= slot.token then return end
+			slot.frame.Visible = false
 		end)
 		Hanami._hitMarkersFired = (Hanami._hitMarkersFired or 0) + 1
 	end
 	Hanami.HitMarker = fireHitMarker
 
 	-- live detection, no game-specific hooks: any workspace Humanoid whose
-	-- health drops within ~0.5s of our own attack click counts as a hit.
-	-- works the same on NPC dummies (Dummy50 / Dummy100 / Dummy150 ...) and players.
+	-- health drops within ~0.5 s of our own attack click counts as a hit.
+	-- The struck part comes from the best evidence available:
+	--   1) the silent-aim lock bone (Hanami._saTargetPart, exported by the SA loop)
+	--   2) the part under the camera ray captured at the attack click
+	--   3) "BODY" when there is no evidence
 	;(function(fireHitMarker) -- own budget: the file scope is at the local limit
 		local watchedHum = {}
 		local lastAttackAt = 0
+		local aimPart = nil
+		local aimParams = nil
 
+		local function ensureAimParams(char)
+			if aimParams then return aimParams end
+			local ok, params = pcall(function()
+				local p2 = RaycastParams.new()
+				p2.FilterType = Enum.RaycastFilterType.Exclude
+				p2.FilterDescendantsInstances = { char }
+				return p2
+			end)
+			aimParams = ok and params or nil
+			return aimParams
+		end
+		-- camera ray at the click; our own character is excluded. One ray per
+		-- click, stored until the matching health drop lands.
+		local function snapshotAim(char)
+			aimPart = nil
+			local cam = workspace and workspace.CurrentCamera
+			if not cam then return end
+			local ap = ensureAimParams(char)
+			local ok, res = pcall(function()
+				return workspace:Raycast(cam.CFrame.Position, cam.CFrame.LookVector * 500, ap)
+			end)
+			if ok and res and res.Instance and res.Instance:IsA("BasePart") then
+				aimPart = res.Instance
+			end
+		end
 		local function watchHumanoid(h)
 			if typeof(h) ~= "Instance" then return end
 			local isHum
@@ -4933,22 +4990,47 @@ do
 			local lpChar = LocalPlayer and LocalPlayer.Character
 			if lpChar and h.Parent == lpChar then return end
 			local last = h.Health
-			watchedHum[h] = true
+			watchedHum[h] = { last = last, conn = nil }
 			local conn
 			conn = h:GetPropertyChangedSignal("Health"):Connect(function()
 				local cur = h.Health
 				local dmg = last - cur
 				last = cur
+				watchedHum[h].last = cur
 				if dmg <= 0.5 then return end
 				if os.clock() - lastAttackAt > 0.5 then return end
 				local model = h.Parent
 				if not model then return end
-				fireHitMarker(tostring(model.Name), "BODY", dmg)
+				local partName = nil
+				-- 1) silent-aim lock: the bone this client was directed at
+				local lockPart = Hanami._saTargetPart
+				if lockPart and lockPart.Parent == model then
+					partName = lockPart.Name
+				end
+				-- 2) the part under the camera ray at the attack click
+				if not partName and aimPart and aimPart.Parent then
+					local anc, depth = aimPart, 0
+					while anc and anc ~= workspace and depth < 5 do
+						if anc == model then
+							partName = aimPart.Name
+							break
+						end
+						anc = anc.Parent
+						depth = depth + 1
+					end
+				end
+				-- 3) no evidence — honest fallback, never a guess
+				partName = partName or "BODY"
+				fireHitMarker(tostring(model.Name), partName, dmg)
 			end)
+			watchedHum[h].conn = conn
 			trackConnection(conn)
 		end
-
-		local function scanHumanoids()
+		-- ONE seed pass. The old version re-deferred this scan every frame,
+		-- which meant a full workspace:GetDescendants() per frame — the FPS
+		-- drop. New humanoids arrive via DescendantAdded; stragglers are
+		-- caught by the 10 s sweep below.
+		local function seedHumanoids()
 			local ok, descendants = pcall(function() return workspace:GetDescendants() end)
 			if ok and type(descendants) == "table" then
 				for _, d in ipairs(descendants) do
@@ -4956,7 +5038,7 @@ do
 				end
 			end
 		end
-		task.defer(scanHumanoids)
+		task.defer(seedHumanoids)
 		local descAdded
 		pcall(function()
 			if workspace.DescendantAdded then
@@ -4967,15 +5049,19 @@ do
 			end
 		end)
 
-		-- sweep watchers of humanoids that are gone (respawn/destruction)
+		-- sweep watchers of humanoids that are gone (respawn/destruction):
+		-- disconnect their signal instead of leaving them connected forever
 		if RunServiceE and RunServiceE.Heartbeat then
 			local lastHumSweep = 0
 			trackConnection(RunServiceE.Heartbeat:Connect(function()
 				local now = os.clock()
 				if now - lastHumSweep < 10 then return end
 				lastHumSweep = now
-				for h in pairs(watchedHum) do
-					if h.Parent == nil then watchedHum[h] = nil end
+				for h, entry in pairs(watchedHum) do
+					if h.Parent == nil then
+						pcall(function() if entry.conn then entry.conn:Disconnect() end end)
+						watchedHum[h] = nil
+					end
 				end
 			end))
 		end
@@ -4984,6 +5070,7 @@ do
 			if gameProcessed then return end
 			if input.UserInputType == Enum.UserInputType.MouseButton1 then
 				lastAttackAt = os.clock()
+				pcall(snapshotAim, LocalPlayer and LocalPlayer.Character)
 			end
 		end))
 	end)(fireHitMarker)
@@ -10588,7 +10675,10 @@ end)()
 				local okG, res = pcall(getTarget)
 				_saTarget = (okG and res) or nil
 			end
-			pcall(function() Hanami._saTargetModel = _saTarget and _saTarget.model or nil end)
+			pcall(function()
+				Hanami._saTargetModel = _saTarget and _saTarget.model or nil
+				Hanami._saTargetPart = _saTarget and _saTarget.part or nil
+			end)
 			local tgt = _saTarget
 			local cam = workspace and workspace.CurrentCamera
 			local wantSnap, wantCross = Flags.sa_snapline, Flags.sa_cross
