@@ -9341,8 +9341,8 @@ end)()
 	local BowRemotes, BowFire, BowLaunch, BowHit
 	-- forward-declared: the Flight hook below needs these (they are assigned
 	-- further down, before any event can fire)
-	local solveLaunch, snapMode, sampleVelocity
-	local arrowSpeed, arrowGravity, arrowDrag = nil, 40, 0
+	local snapMode, sampleVelocity
+	local arrowSpeed, arrowGravity = nil, nil -- gravity resolves: Flight row -> bow tool BulletGravity -> 60
 	local bowFlightHooked = false
 
 	-- latest firearm target, refreshed by the scan loop; the hook reads it
@@ -9396,8 +9396,6 @@ end)()
 							if typeof(v2) == "Vector3" and v2.Magnitude > 1 then arrowSpeed = v2.Magnitude end
 							local g2 = d.gravity or d.g
 							if type(g2) == "number" and g2 > 0 then arrowGravity = g2 end
-							local k2 = d.drag or d.k
-							if type(k2) == "number" and k2 >= 0 then arrowDrag = k2 end
 							-- silent-aim instant hit (opt-in): schedule the claim for the
 							-- moment the arrow ARRIVES at the predicted point, so the server
 							-- sees the arrow exactly where the claim lands — same Hit
@@ -9417,9 +9415,8 @@ end)()
 										local livePoint = lock.part.Position
 										local aimPoint = livePoint
 										local spd = v2.Magnitude
-										local grav = (type(arrowGravity) == "number" and arrowGravity) or 40
-										local drag = arrowDrag or 0
-										local dir1, flightT = solveLaunch and solveLaunch(fromPos, livePoint, spd, grav, drag)
+										local grav = (type(arrowGravity) == "number" and arrowGravity) or 60
+										local _, flightT = solveArc(fromPos, livePoint, spd, grav)
 										local lead = tonumber(Flags.sa_bow_lead) or 1
 										if lead > 0 and flightT and flightT > 0 then
 											local plr = (lock.model and Players:GetPlayerFromCharacter(lock.model)) or nil
@@ -9433,7 +9430,7 @@ end)()
 											end
 											if vel.Magnitude > 0.1 then
 												aimPoint = livePoint + Vector3.new(vel.X * flightT * lead, 0, vel.Z * flightT * lead)
-												local nd2, nf2 = solveLaunch(fromPos, aimPoint, spd, grav, drag)
+												local nd2, nf2 = solveArc(fromPos, aimPoint, spd, grav)
 												if nf2 and nf2 > 0 then flightT = nf2 end
 											end
 										end
@@ -9484,66 +9481,12 @@ end)()
 		return dir, flightTime
 	end
 
-	-- drag-aware launch solver: k <= 0 delegates to the closed form above; with
-	-- drag it finds the low arc by bracketing the flight time and bisecting on
-	-- height(t) - dy, using the exact trajectory the bow client integrates:
-	--   x(t) = s*cos(theta)*(1-e^-kt)/k
-	--   y(t) = -g/k*t + (s*sin(theta) + g/k)*(1-e^-kt)/k
-	solveLaunch = function(eye, target, s, g, k)
-		if not k or k <= 0 then return solveArc(eye, target, s, g) end
-		local disp = target - eye
-		local flat = Vector3.new(disp.X, 0, disp.Z)
-		local dh = flat.Magnitude
-		if dh < 1e-3 then
-			if disp.Magnitude > 1e-3 then return disp.Unit, 0 end
-			return nil
-		end
-		local dy = disp.Y
-		if (k * dh / s) >= 1 then return nil end -- drag bleeds off all reach
-		local tMin = -math.log(1 - k * dh / s) / k
-		local function heightAt(t)
-			local e = math.exp(-k * t)
-			local A = (1 - e) / k
-			local cosT = dh / (s * A)
-			if cosT > 1 or cosT < -1 then return nil end
-			local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
-			return (-g / k) * t + (s * sinT + g / k) * A
-		end
-		local function dirAt(t)
-			local e = math.exp(-k * t)
-			local A = (1 - e) / k
-			local cosT = dh / (s * A)
-			cosT = math.max(0, math.min(1, cosT))
-			local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
-			local hUnit = Vector3.new(flat.X / dh, 0, flat.Z / dh)
-			return (hUnit * cosT + Vector3.new(0, 1, 0) * sinT).Unit, t
-		end
-		local firstT = tMin + 1e-4
-		local h0 = heightAt(firstT)
-		if not h0 then return nil end
-		local firstF = h0 - dy
-		if firstF >= 0 then return dirAt(firstT) end
-		local tPrev, fPrev, bracket = firstT, firstF, nil
-		local t = firstT + 0.05
-		while t <= 12 do
-			local h = heightAt(t)
-			if h then
-				local f = h - dy
-				if fPrev < 0 and f >= 0 then bracket = { tPrev, t } break end
-				fPrev, tPrev = f, t
-			end
-			t = t + 0.05
-		end
-		if not bracket then return nil end
-		local lo, hi = bracket[1], bracket[2]
-		for _ = 1, 24 do
-			local mid = (lo + hi) * 0.5
-			local h = heightAt(mid)
-			if not h then return nil end
-			if h - dy >= 0 then hi = mid else lo = mid end
-		end
-		return dirAt((lo + hi) * 0.5)
-	end
+	-- The game's own integrator (FirearmsClient spawnProjectile, the bolt
+	-- sim and the arrowWhiz parabola) is constant-gravity with NO drag:
+	--   v1 = v + (0, -g*dt, 0) ;  p += (v + v1) * dt / 2
+	-- i.e. an exact parabola, which solveArc above inverts exactly. Do NOT
+	-- reintroduce a drag term unless the game's sim gains one — a drag-aware
+	-- aim direction would make the (drag-free) arrow land short.
 
 	-- Rolling velocity sampler: 4-sample average of HRP world position deltas
 	local _velBuf = {}
@@ -9898,7 +9841,7 @@ end)()
 			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe")
 		if not isBowTool then arcHide(); return end
 		local speed = tonumber(tool:GetAttribute("BulletSpeed")) or arrowSpeed or 175
-		local g = arrowGravity or 40
+		local g = arrowGravity or tonumber(tool:GetAttribute("BulletGravity")) or 60
 		local base = cam.CFrame.Position
 		local part = tgt.part
 		local lead = tonumber(Flags.sa_bow_lead) or 1
@@ -9911,10 +9854,10 @@ end)()
 			local t = (aim - base).Magnitude / math.max(speed, 1)
 			aim = part.Position + vel * (lead * t)
 		end
-		local dir = solveLaunch(base, aim, speed, g, arrowDrag or 0)
+		local dir = solveArc(base, aim, speed, g)
 		if not dir and vel.Magnitude > 0.1 then
 			aim = part.Position
-			dir = solveLaunch(base, aim, speed, g, arrowDrag or 0)
+			dir = solveArc(base, aim, speed, g)
 		end
 		if not dir then arcHide(); return end
 		local v0 = dir * speed
@@ -10054,9 +9997,11 @@ end)()
 		if not (tgt and tgt.part and tgt.part.Parent) then return passthrough() end
 		local base = passthrough()
 		if typeof(base) ~= "CFrame" then base = cf end
+		local speed = tonumber(tool:GetAttribute("BulletSpeed")) or arrowSpeed or 175
+		local g = arrowGravity or tonumber(tool:GetAttribute("BulletGravity")) or 60
 		local livePoint = tgt.part.Position
 		local aimPoint = livePoint
-		local dir, flight = solveLaunch(base.Position, livePoint, arrowSpeed or 175, arrowGravity or 40, arrowDrag or 0)
+		local dir, flight = solveArc(base.Position, livePoint, speed, g)
 		if not dir then return base end
 		local lead = tonumber(Flags.sa_bow_lead) or 1
 		if lead > 0 and flight and flight > 0 then
@@ -10069,7 +10014,7 @@ end)()
 			if vel.Magnitude > 0.1 then
 				for _ = 1, 2 do
 					aimPoint = livePoint + Vector3.new(vel.X * flight * lead, 0, vel.Z * flight * lead)
-					local nd, nf = solveLaunch(base.Position, aimPoint, arrowSpeed or 175, arrowGravity or 40, arrowDrag or 0)
+					local nd, nf = solveArc(base.Position, aimPoint, speed, g)
 					if not nd then break end
 					dir, flight = nd, nf
 				end
