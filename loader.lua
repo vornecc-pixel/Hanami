@@ -1,20 +1,18 @@
--- OV-X (OverTonight) loader — paste ONCE, never change it again.
+-- OV-X (OverTonight) loader — THE loadstring below NEVER changes.
 --
---   After the PR merges into the default branch, this ONE-LINER IS FINAL:
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/vornecc-pixel/Hanami/Fuck-Nigga/loader.lua", true))()
---
--- Until then, use the branch copy (it points at the same file):
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/vornecc-pixel/Hanami/arena/3404d047-hanami/loader.lua", true))()
 --
--- The loader itself is permanent. Every time it runs it fetches the
--- CURRENT menu from the repository (cache-bypassed), trying the stable
--- default branch first, then main, then the dev branch as a fallback —
--- so once merged, the default-branch copy serves the latest menu no
--- matter how many times the menu file is committed. The 404 body from a
--- missing path is far smaller than the menu, so failed sources are
--- skipped by the size check below. The second HttpGet argument asks
--- the executor for a no-cache request; a plain fallback is tried per
--- source if the executor rejects it.
+-- This file is committed in the repo and updated IN PLACE whenever the
+-- loader itself changes — it is never renamed or moved, so the one line
+-- above is all you ever paste, for every commit, forever.
+--
+-- Every run fetches the CURRENT menu: the stable default branch is tried
+-- first, then main, then this dev branch. A 404 body is far smaller than
+-- the menu, so missing sources are skipped by the size check below. A
+-- changing query suffix defeats executor-side HTTP caches
+-- (raw.githubusercontent ignores unknown query parameters), and the second
+-- HttpGet argument asks the executor for a no-cache request; a plain
+-- fallback is tried per source if the executor rejects the flag.
 
 local SOURCES = {
 	"https://raw.githubusercontent.com/vornecc-pixel/Hanami/Fuck-Nigga/preview/HanamiMenu.lua",
@@ -73,14 +71,15 @@ end
 
 local function fetch()
 	for _, source in ipairs(SOURCES) do
+		local bust = "?t=" .. tostring(os.time()) .. "&r=" .. tostring(math.random(100000, 999999))
 		local ok, body = pcall(function()
-			return game:HttpGet(source, true) -- no-cache request
+			return game:HttpGet(source .. bust, true) -- no-cache request + cache-bust
 		end)
 		if ok and type(body) == "string" and #body > 1000 then
 			return body
 		end
 		local ok2, body2 = pcall(function()
-			return game:HttpGet(source) -- fallback: executor rejected the flag
+			return game:HttpGet(source .. bust) -- fallback: executor rejected the flag
 		end)
 		if ok2 and type(body2) == "string" and #body2 > 1000 then
 			return body2
