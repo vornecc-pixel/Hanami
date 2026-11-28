@@ -458,6 +458,8 @@ local DEFAULTS = {
 	wm_instantcharge = true,
 	wm_fastcycle = false,
 	wm_range = false,
+	pkt_nospread = false,
+	traj_arc = false,
 	sa_enabled = false,
 	sa_mode = "Silent aim",   -- "Silent aim" (vault) or "Snap on shot" (OVX)
 	sa_fov = 90,
@@ -4671,6 +4673,8 @@ UI.BUILD_SECTION = ""    -- set by makeSection on entry
 UI.menuIndex = {}        -- { tab, section, label, flag, row } for the Ctrl+K palette
 UI.TIPS = {
 	wm_norecoil = "Zeroes gun recoil and bow shake (weapon def tables + recoil state).",
+	pkt_nospread = "Packet spread recenter: rewrites Fire.direction onto the held view server-side. Skipped automatically while Silent Aim is redirecting (SA wins for that frame).",
+	traj_arc = "Trajectory arc: draws the bow silent-aim shot's predicted path with a green (hit) / red (miss) impact marker. Needs Snap on shot mode.",
 	wm_nospread = "Zeroes the client spread cone and bloom. If hits stop landing, the server may re-check the cone — turn back off.",
 	sa_enabled = "Silent aim: rewrites Fire packets toward the locked target. Works on firearms and bows.",
 	sa_fov = "Silent aim field-of-view radius in pixels around the cursor.",
@@ -5613,6 +5617,7 @@ do
 	makeToggle(aimbot, "Snapline", "sa_snapline")
 	makeToggle(aimbot, "Target crosshair", "sa_cross")
 	makeToggle(aimbot, "Bow & lead arc", "sa_bow")
+	makeToggle(aimbot, "Trajectory arc", "traj_arc")
 	makeSlider(aimbot, "Bow lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
 	makeSlider(aimbot, "Max distance", "sa_max_dist", 0, 5000, 10, "m")
 	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Firearms redirect Fire/Hit remotes; bows bend shared.HeldViewCFrame.")
@@ -5648,6 +5653,7 @@ do
 	makeToggle(weaponMods, "Instant charge (bow)", "wm_instantcharge")
 	makeToggle(weaponMods, "Fast cycle", "wm_fastcycle")
 	makeToggle(weaponMods, "Range override", "wm_range")
+	makeToggle(weaponMods, "No spread (packet)", "pkt_nospread")
 
 	local killAura = makeSection(colR, "Kill Aura")
 	makeToggle(killAura, "Enabled", "ka_enabled")
@@ -5669,14 +5675,21 @@ end
 
 ;(function() -- Bow & lead arc: Snap on shot only
 	Hanami.OnFlag("sa_mode", function(v)
-		if tostring(v) == "Silent aim" and Flags.sa_bow then
-			setFlag("sa_bow", false, true)
+		if tostring(v) == "Silent aim" then
+			if Flags.sa_bow then setFlag("sa_bow", false, true) end
+			if Flags.traj_arc then setFlag("traj_arc", false, true) end
 		end
 	end)
 	Hanami.OnFlag("sa_bow", function(v)
 		if v == true and tostring(Flags.sa_mode) ~= "Snap on shot" then
 			pcall(function() setFlag("sa_bow", false, true) end)
 			pcall(function() Hanami.Notify("Silent Aim", "Bow & lead arc needs Snap on shot mode.", 2.2) end)
+		end
+	end)
+	Hanami.OnFlag("traj_arc", function(v)
+		if v == true and tostring(Flags.sa_mode) ~= "Snap on shot" then
+			pcall(function() setFlag("traj_arc", false, true) end)
+			pcall(function() Hanami.Notify("Silent Aim", "Trajectory arc needs Snap on shot mode.", 2.2) end)
 		end
 	end)
 end)()
@@ -8856,6 +8869,7 @@ end)()
 
 	-- latest firearm target, refreshed by the scan loop; the hook reads it
 	local _saTarget = nil
+	local saRedirectAt = 0
 
 	local function refreshRemotes()
 		if remotesResolved then return true end
@@ -9109,6 +9123,120 @@ end)()
 		crossH.Visible = true
 	end
 
+	-- trajectory arc: predicted bow path, drawn only in Snap on shot mode with
+	-- Bow & lead arc held; green ring = predicted hit, red = predicted miss.
+	local ARC_SEGS = 24
+	local arcSegs = {}
+	for i = 1, ARC_SEGS do
+		arcSegs[i] = new("Frame", {
+			Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = Color3.fromRGB(0, 255, 0),
+			BorderSizePixel = 0, Size = UDim2.fromOffset(0, 2),
+			Visible = false, ZIndex = hudLayer0,
+		})
+	end
+	local arcImpact = new("Frame", {
+		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(14, 14), BackgroundTransparency = 1,
+		Visible = false, ZIndex = hudLayer0,
+	})
+	new("UICorner", { Parent = arcImpact, CornerRadius = UDim.new(1, 0) })
+	local arcImpactStroke = new("UIStroke", { Parent = arcImpact, Thickness = 2, Color = Color3.fromRGB(0, 255, 0) })
+	local function arcHide()
+		for i = 1, ARC_SEGS do arcSegs[i].Visible = false end
+		arcImpact.Visible = false
+	end
+	local function placeArcSeg(f, ax, ay, bx, by, col)
+		local dx, dy = bx - ax, by - ay
+		local len = (dx * dx + dy * dy) ^ 0.5
+		if len < 1 or len > 4000 then f.Visible = false return end
+		f.Size = UDim2.fromOffset(len, 2)
+		f.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
+		f.Rotation = math.deg(math.atan2(dy, dx))
+		f.BackgroundColor3 = col
+		f.Visible = true
+	end
+	local function drawArc()
+		local tgt = _saTarget
+		local cam = workspace and workspace.CurrentCamera
+		if not (Flags.sa_enabled and snapMode() and Flags.traj_arc and tgt and tgt.part and tgt.part.Parent and cam) then
+			arcHide(); return
+		end
+		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		local isBowTool = tool and (tool:GetAttribute("BowStyle") ~= nil
+			or tool:FindFirstChild("BowClient") ~= nil or tool:GetAttribute("NockTime") ~= nil
+			or tool.Name == "Hunting Bow" or tool.Name == "Compound Bow"
+			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe")
+		if not isBowTool then arcHide(); return end
+		local speed = tonumber(tool:GetAttribute("BulletSpeed")) or arrowSpeed or 175
+		local g = arrowGravity or 18
+		local base = cam.CFrame.Position
+		local part = tgt.part
+		local lead = tonumber(Flags.sa_bow_lead) or 1
+		local vel = Vector3.new(0, 0, 0)
+		local rootVel = nil
+		pcall(function() rootVel = part.AssemblyLinearVelocity end)
+		if rootVel then vel = Vector3.new(rootVel.X, 0, rootVel.Z) end
+		local aim = part.Position
+		for _ = 1, 3 do
+			local t = (aim - base).Magnitude / math.max(speed, 1)
+			aim = part.Position + vel * (lead * t)
+		end
+		local dir = solveArc(base, aim, speed, g)
+		if not dir and vel.Magnitude > 0.1 then
+			aim = part.Position
+			dir = solveArc(base, aim, speed, g)
+		end
+		if not dir then arcHide(); return end
+		local v0 = dir * speed
+		local step_dt = 1 / 30
+		local pts = {}
+		local prevD = nil
+		for step = 0, 90 do
+			local t = step * step_dt
+			if t > 3 then break end
+			local np = base + v0 * t - Vector3.new(0, 0.5 * g * t * t, 0)
+			pts[#pts + 1] = np
+			local nd = (aim - np).Magnitude
+			if nd < 1 then break end
+			if prevD and step > 3 and nd > prevD + 0.5 then break end
+			prevD = nd
+		end
+		if #pts < 2 then arcHide(); return end
+		local impact = pts[#pts]
+		local hitCol = (impact - aim).Magnitude < 4
+		local col = hitCol and Color3.fromRGB(60, 255, 60) or Color3.fromRGB(255, 60, 60)
+		local n = #pts
+		local stride = math.max(1, math.floor((n - 1) / ARC_SEGS))
+		local seg, lastPt = 0, nil
+		local i = 1
+		while i <= n and seg < ARC_SEGS do
+			local sp, onScreen
+			pcall(function() sp, onScreen = cam:WorldToViewportPoint(pts[i]) end)
+			if sp and onScreen and sp.Z > 0 then
+				local cur = Vector2.new(sp.X, sp.Y)
+				if lastPt then
+					seg = seg + 1
+					placeArcSeg(arcSegs[seg], lastPt.X, lastPt.Y, cur.X, cur.Y, col)
+				end
+				lastPt = cur
+			else
+				lastPt = nil
+			end
+			i = i + stride
+		end
+		for j = seg + 1, ARC_SEGS do arcSegs[j].Visible = false end
+		local ip, ipOn
+		pcall(function() ip, ipOn = cam:WorldToViewportPoint(impact) end)
+		if ip and ipOn and ip.Z > 0 then
+			arcImpact.Position = UDim2.fromOffset(ip.X, ip.Y)
+			arcImpactStroke.Color = col
+			arcImpact.Visible = true
+		else
+			arcImpact.Visible = false
+		end
+	end
+
 	local saFrame = 0
 	if RunServiceE and RunServiceE.RenderStepped then
 		trackConnection(RunServiceE.RenderStepped:Connect(function()
@@ -9116,6 +9244,7 @@ end)()
 			if not on then
 				fovRing.Visible = false
 				snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
+				arcHide()
 				_saTarget = nil
 				return
 			end
@@ -9147,6 +9276,7 @@ end)()
 			else
 				snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
 			end
+			pcall(drawArc)
 		end))
 	end
 
@@ -9211,7 +9341,63 @@ end)()
 	end
 pcall(installBowHeldView)
 
-	-- ── firearms redirect hook (both modes share one __namecall hook) ────────
+	-- held-view base CFrame for the packet no-spread hook (mirrors OVX: the
+	-- packet is only safe to re-center while SA has NOT just redirected it)
+	local function heldViewBase()
+		local cam = workspace and workspace.CurrentCamera
+		if not cam then return nil end
+		local base = cam.CFrame
+		pcall(function()
+			local sh = nil
+			if getrenv then
+				local ok, env = pcall(getrenv)
+				if ok then sh = env and env.shared end
+			end
+			if not sh then sh = shared end
+			if sh and type(sh.HeldViewCFrame) == "function" then
+				local ok, r = pcall(sh.HeldViewCFrame, base)
+				if ok and typeof(r) == "CFrame" then base = r end
+			end
+		end)
+		return base
+	end
+
+	local pktHooked, pktOrig = nil, nil
+	local pktCheckAt = 0
+	local function pktHook()
+		if pktHooked and pktOrig then return true end
+		if type(hookfunction) ~= "function" or type(newcclosure) ~= "function" then return false end
+		pcall(refreshRemotes)
+		local target = FIRE_REMOTE and FIRE_REMOTE.FireServer
+		if type(target) ~= "function" then return false end
+		local orig
+		local ok = pcall(function()
+			orig = hookfunction(target, newcclosure(function(self, origin, dir, ...)
+				if Flags.pkt_nospread and typeof(origin) == "Vector3" and typeof(dir) == "Vector3"
+					and (os.clock() - saRedirectAt) >= 0.5 then
+					local base = heldViewBase()
+					if base then
+						return orig(self, origin, base.LookVector, ...)
+					end
+				end
+				return orig(self, origin, dir, ...)
+			end, "HanamiPktNoSpread"))
+		end)
+		if ok and type(orig) == "function" then
+			pktHooked, pktOrig = true, orig
+			return true
+		end
+		return false
+	end
+	trackConnection(RunService.Heartbeat:Connect(function()
+		if pktHooked then return end
+		local now = os.clock()
+		if now - pktCheckAt < 1 then return end
+		pktCheckAt = now
+		if Flags.pkt_nospread then pcall(pktHook) end
+	end))
+
+		-- ── firearms redirect hook (both modes share one __namecall hook) ────────
 	local hookInstalled = false
 	if type(hookmetamethod) == "function" and type(newcclosure) == "function"
 		and type(getnamecallmethod) == "function" then
@@ -9245,6 +9431,7 @@ pcall(installBowHeldView)
 							claimId = a[3]
 						end
 						a[2] = (livePoint - a[1]).Unit
+						saRedirectAt = os.clock()
 						local ret = old(self, unpack(a))
 						local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
 						local speed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1e4
@@ -9289,6 +9476,193 @@ pcall(installBowHeldView)
 			pcall(refreshRemotes)
 		end))
 	end)
+end)()
+
+-- ============================ WEAPON MODS ============================
+-- Edits the live weapon def/state tables in place (located via filtergc).
+-- Modded values are rewritten each Heartbeat with originals snapshotted, so
+-- toggling off / unloading restores them. RANGE OVERRIDE is attribute-based.
+;(function()
+	local V2Z = Vector2.new(0, 0)
+	local V3Z = Vector3.new(0, 0, 0)
+	local CFZ = CFrame.new()
+
+	local hasFilter = type(filtergc) == "function"
+	local defs, states, bows = {}, {}, {}
+	local origDef = setmetatable({}, { __mode = "k" })
+	local origMover = setmetatable({}, { __mode = "k" })
+	local rangeOrig = setmetatable({}, { __mode = "k" })
+
+	local function scan(keys)
+		if not hasFilter then return {} end
+		local ok, res = pcall(filtergc, "table", { Keys = keys }, false)
+		if ok and type(res) == "table" then return res end
+		return {}
+	end
+	local function refind()
+		defs   = scan({ "recoilPitch", "recoilYaw", "hipSpread" })
+		states = scan({ "recoilQueue", "aimSwayCF", "sway" })
+		local b = scan({ "draw", "drawSound" })
+		bows = type(b) == "table" and b or {}
+	end
+
+	local DEF_FIELDS = {
+		"recoilPitch","recoilYaw","recoilMult","kick","kickBack","kickSide","kickTilt",
+		"adsKick","adsRecoil","moveRecoil","hipSpread","adsSpread","pelletSpread",
+		"bloomMax","bloomPerShot","bloomRecovery","aimSway","auto","rpm",
+		"strikeInterval","boltRoll",
+	}
+	local function snapshot(def)
+		if origDef[def] then return end
+		local o = {}
+		for _, k in ipairs(DEF_FIELDS) do o[k] = def[k] end
+		origDef[def] = o
+	end
+	local function restore(def)
+		local o = origDef[def]
+		if not o then return end
+		for k, v in pairs(o) do pcall(function() def[k] = v end) end
+	end
+
+	pcall(refind)
+	local lastFind = os.clock()
+
+	trackConnection(RunService.Heartbeat:Connect(function()
+		local noRec   = Flags.wm_norecoil
+		local noSpr   = Flags.wm_nospread
+		local noSway  = Flags.wm_nosway
+		local iAds    = Flags.wm_instantads
+		local autoF   = Flags.wm_autofire
+		local rapid   = Flags.wm_rapidfire
+		local rpmV    = tonumber(Flags.wm_rpm) or 0
+		local iCharge = Flags.wm_instantcharge
+		local fastCycle = Flags.wm_fastcycle
+		local active = noRec or noSpr or noSway or iAds or autoF or rapid or iCharge or fastCycle
+
+		if active then
+			-- filtergc is expensive: only re-scan when we have nothing cached
+			local now = os.clock()
+			if now - lastFind > 5 and (#defs == 0 or #states == 0 or #bows == 0) then
+				lastFind = now
+				pcall(refind)
+			end
+
+			-- weapon defs (stats)
+			for _, def in ipairs(defs) do
+				if type(def) == "table" and rawget(def, "recoilPitch") ~= nil then
+					snapshot(def)
+					local o = origDef[def]
+					pcall(function()
+						-- recoil
+						if noRec then
+							def.recoilPitch = V2Z; def.recoilYaw = V2Z; def.recoilMult = 0
+							def.kick = 0; def.kickBack = 0; def.kickSide = 0; def.kickTilt = 0
+							def.adsKick = 0; def.adsRecoil = 0; def.moveRecoil = 0
+						else
+							def.recoilPitch = o.recoilPitch; def.recoilYaw = o.recoilYaw; def.recoilMult = o.recoilMult
+							def.kick = o.kick; def.kickBack = o.kickBack; def.kickSide = o.kickSide; def.kickTilt = o.kickTilt
+							def.adsKick = o.adsKick; def.adsRecoil = o.adsRecoil; def.moveRecoil = o.moveRecoil
+						end
+						-- spread (+ bloom instant settle)
+						if noSpr then
+							def.hipSpread = 0; def.adsSpread = 0; def.pelletSpread = 0
+							def.bloomMax = 0; def.bloomPerShot = 0
+							def.bloomRecovery = 1e6
+						else
+							def.hipSpread = o.hipSpread; def.adsSpread = o.adsSpread; def.pelletSpread = o.pelletSpread
+							def.bloomMax = o.bloomMax; def.bloomPerShot = o.bloomPerShot
+							def.bloomRecovery = o.bloomRecovery
+						end
+						-- fast cycle: strip bolt/pump/strike delays from the viewmodel
+						if fastCycle then
+							def.strikeInterval = 0.001
+							def.boltRoll = 0
+							if type(def.moverInfo) == "table" then
+								if origMover[def] == nil then
+									origMover[def] = {
+										travel = def.moverInfo.travel, boltAction = def.moverInfo.boltAction,
+										boltLoad = def.moverInfo.boltLoad, pumpAction = def.moverInfo.pumpAction,
+										slideLock = def.moverInfo.slideLock, rackUnder = def.moverInfo.rackUnder,
+									}
+								end
+								local mi = def.moverInfo
+								mi.travel = 0.01; mi.boltAction = false; mi.boltLoad = false
+								mi.pumpAction = false; mi.slideLock = false; mi.rackUnder = false
+							end
+						else
+							def.strikeInterval = o.strikeInterval
+							def.boltRoll = o.boltRoll
+							local m = origMover[def]
+							if m and type(def.moverInfo) == "table" then
+								for k, v in pairs(m) do def.moverInfo[k] = v end
+								origMover[def] = nil
+							end
+						end
+						-- sway
+						def.aimSway = noSway and 0 or o.aimSway
+						-- auto fire
+						def.auto = autoF and true or o.auto
+						-- rapid fire (never slows the weapon down)
+						def.rpm = (rapid and rpmV > 0) and math.max(o.rpm or 0, rpmV) or o.rpm
+					end)
+				end
+			end
+
+			-- weapon state (per-frame kick / sway / ads)
+			for _, st in ipairs(states) do
+				if type(st) == "table" and rawget(st, "recoilQueue") ~= nil then
+					pcall(function()
+						if noRec then
+							if type(st.recoilQueue) == "table" then table.clear(st.recoilQueue) end
+							st.recPos = V3Z; st.recPosVel = V3Z; st.recRot = V3Z; st.recRotVel = V3Z
+							if rawget(st, "camKickPitch") ~= nil then st.camKickPitch = 0 end
+							if rawget(st, "camKickYaw") ~= nil then st.camKickYaw = 0 end
+							if rawget(st, "kickBack") ~= nil then st.kickBack = 0 end
+							if rawget(st, "kickPitch") ~= nil then st.kickPitch = 0 end
+						end
+						if noSpr and rawget(st, "bloom") ~= nil then st.bloom = 0 end
+						if noSway then
+							st.sway = V2Z; st.swayVel = V2Z; st.aimSwayCF = CFZ
+							if rawget(st, "swaySettle") ~= nil then st.swaySettle = 0 end
+						end
+						if iAds and st.adsHeld and rawget(st, "ads") ~= nil then st.ads = 1 end
+					end)
+				end
+			end
+
+			-- bow instant charge
+			if iCharge then
+				for _, bs in ipairs(bows) do
+					if type(bs) == "table" and rawget(bs, "draw") ~= nil then
+						pcall(function() if (bs.draw or 0) < 1 then bs.draw = 1 end end)
+					end
+				end
+			end
+		else
+			-- idle: restore once, then stop touching the tables
+			local any = false
+			for _ in pairs(origDef) do any = true break end
+			if any then
+				for def in pairs(origDef) do pcall(restore, def) end
+			end
+		end
+
+		-- range override (attribute-based)
+		local char = LocalPlayer.Character
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		if tool then
+			if Flags.wm_range then
+				if rangeOrig[tool] == nil then rangeOrig[tool] = tool:GetAttribute("Range") or false end
+				if tool:GetAttribute("Range") ~= nil then pcall(function() tool:SetAttribute("Range", 100000) end) end
+			else
+				local ro = rangeOrig[tool]
+				if ro ~= nil then
+					if ro then pcall(function() tool:SetAttribute("Range", ro) end) end
+					rangeOrig[tool] = nil
+				end
+			end
+		end
+	end))
 end)()
 
 -- ============ boot ============
