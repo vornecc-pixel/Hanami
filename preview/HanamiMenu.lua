@@ -4264,6 +4264,19 @@ syncs[#syncs + 1] = function()
 	end
 end
 
+-- mobile pass: shrink the fixed-size HUD chrome. Fullscreen layers
+-- (esp layer, vignette, kill popup) are NOT scaled — they map to screen space.
+HanamiHud.applyMobileScale = function(s)
+	for _, root in ipairs({ weaponBlock, trough, card, staffPanel, invPanel }) do
+		if root and root.Parent then
+			local existing = root:FindFirstChildOfClass("UIScale")
+			if not existing then
+				new("UIScale", { Parent = root, Scale = s })
+			end
+		end
+	end
+end
+
 -- ─── export for the menu's Item Finder section + small debug surface ────────
 HanamiFinder.search = runFinder
 HanamiFinder.itemList = itemList
@@ -4835,12 +4848,33 @@ do
 		TextColor3 = Color3.fromRGB(255, 84, 56),
 		TextStrokeColor3 = Color3.fromRGB(24, 6, 3),
 		TextStrokeTransparency = 0.2,
-		FontFace = pfont(Enum.FontWeight.Bold),
+		-- BlackFlag by imagesx look: the client-bundled medieval (fraktur) display face.
+		-- (For the exact Black Flag font: upload it as a Font asset and swap in
+		-- Font.new("rbxassetid://<id>", Enum.FontWeight.Bold) — one line.)
+		FontFace = Font.new("rbxasset://fonts/families/Antique.json", Enum.FontWeight.Bold),
 		TextSize = 30,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Center,
 		ZIndex = 32,
 	})
+
+	-- asset diagnostic: ImageLabel.IsLoaded is false when the id can't render
+	-- (private/Decal-only/audio asset) — notify once instead of silent failure
+	do
+		local diagAt = os.clock() + 2.5
+		local diagConn
+		diagConn = RunServiceE.Heartbeat:Connect(function()
+			if os.clock() < diagAt then return end
+			pcall(function() diagConn:Disconnect() end)
+			local ok, loaded = pcall(function() return skull.IsLoaded end)
+			if ok and loaded == false then
+				pcall(function()
+					Hanami.Notify("Kill popup", "Skull decal 16780435391 failed to load — asset is likely private or not an image. Send me the image asset id and I'll swap it.", 6)
+				end)
+			end
+		end)
+		trackConnection(diagConn)
+	end
 
 	local streak = 0
 	local lastKillAt = 0
@@ -5025,6 +5059,7 @@ do
 		})
 		-- left cell: HIT! decal (rbxassetid 4325990965)
 		local xCell = new("Frame", {
+			Name = "XCell",
 			Parent = inner,
 			Position = UDim2.fromOffset(2, 0),
 			Size = UDim2.new(0, 34, 1, -2),
@@ -5092,6 +5127,24 @@ do
 	local slots = {}
 	for i = 0, HIT_POOL - 1 do
 		slots[#slots + 1] = makeSlot(i)
+	end
+
+	-- asset diagnostic: tell the user once if the HIT! decal can't render
+	if RunServiceE and RunServiceE.Heartbeat then
+		local diagAt = os.clock() + 2.5
+		local diagConn
+		diagConn = RunServiceE.Heartbeat:Connect(function()
+			if os.clock() < diagAt then return end
+			pcall(function() diagConn:Disconnect() end)
+			pcall(function()
+				local cell = slots[1] and slots[1].inner and slots[1].inner:FindFirstChild("XCell")
+				local decal = cell and cell:FindFirstChild("HitDecal")
+				if decal and decal.IsLoaded == false then
+					Hanami.Notify("Hit markers", "HIT! decal 4325990965 failed to load — asset is likely private or not an image. Send me the image asset id and I'll swap it.", 6)
+				end
+			end)
+		end)
+		trackConnection(diagConn)
 	end
 
 	local function applyHitMarkerSize()
@@ -6912,8 +6965,8 @@ do
 			local pvAbs = viewport.AbsoluteSize
 			if pvAbs.X < 8 then return end -- panel collapsed
 			pvAngle = pvAngle + dv * 0.35
-			local target = Vector3.new(0, 2.75, 0)
-			local radius = 6.9
+			local target = Vector3.new(0, 2.7, 0)
+			local radius = 7.8
 			local camY = target.Y + 1.1 + math.sin(os.clock() * 0.6) * 0.2
 			pvCam.CFrame = CFrame.lookAt(
 				Vector3.new(math.cos(pvAngle) * radius, camY, math.sin(pvAngle) * radius),
@@ -13492,5 +13545,77 @@ refreshKeyUI()
 sweepPalette(screenGui, PaletteKit.base(), THEMES[Flags.theme] or THEMES.Gamesense)
 setMenuCursor(true)
 Hanami.Notify("OV-X", "menu loaded — press INS to hide", 4)
+
+-- ============ mobile pass (instant scanner) ============
+-- Touch-first / Android / iOS clients get: a small menu (direct uiScale
+-- write, bypasses the 0.8 desktop clamp), scaled-down HUD chrome, smaller
+-- hit markers & kill popup, and a floating OV-X button to toggle the menu
+-- (there is no Insert key on a phone). Desktop is untouched.
+-- Own function scope: the main chunk is at the 200-local limit.
+;(function()
+local IS_MOBILE = false
+do
+	local ok, us = pcall(function() return UserInputService end)
+	if ok and us then
+		local pOk, plat = pcall(function() return us:GetPlatform() end)
+		if pOk and plat and (plat == Enum.Platform.Android or plat == Enum.Platform.IOS) then
+			IS_MOBILE = true
+		end
+		local tOk, touch = pcall(function() return us.TouchEnabled end)
+		local mOk, mouse = pcall(function() return us.MouseEnabled end)
+		local kOk, keyboard = pcall(function() return us.KeyboardEnabled end)
+		if not IS_MOBILE and tOk and touch == true then
+			if (mOk and mouse == false) or (kOk and keyboard == false) then
+				IS_MOBILE = true
+			end
+		end
+	end
+end
+if IS_MOBILE then
+	pcall(function()
+		-- 1) small menu (pages already scroll — ScrollingFrames everywhere)
+		pcall(function() uiScale.Scale = 0.62 end)
+		-- 2) scale HUD chrome to match
+		pcall(function() if HanamiHud and HanamiHud.applyMobileScale then HanamiHud.applyMobileScale(0.62) end end)
+		pcall(function() new("UIScale", { Parent = watermark, Scale = 0.7 }) end)
+		-- 3) smaller hit markers / kill popup defaults (syncs read Flags)
+		Flags.hit_marker_width = math.min(tonumber(Flags.hit_marker_width) or 420, 280)
+		Flags.hit_marker_height = math.min(tonumber(Flags.hit_marker_height) or 15, 13)
+		Flags.kill_popup_scale = math.min(tonumber(Flags.kill_popup_scale) or 1, 0.8)
+		for _, sync in ipairs(syncs) do pcall(sync) end
+		-- 4) floating OV-X toggle (no keyboard on phones)
+		pcall(function()
+			local mb = new("TextButton", {
+				Name = "HanamiMobileToggle",
+				Parent = screenGui,
+				AnchorPoint = Vector2.new(1, 1),
+				Position = UDim2.new(1, -10, 1, -10),
+				Size = UDim2.fromOffset(88, 40),
+				BackgroundColor3 = Color3.fromRGB(28, 28, 28),
+				BackgroundTransparency = 0.15,
+				BorderSizePixel = 0,
+				AutoButtonColor = true,
+				Text = "OV-X",
+				TextColor3 = ACCENT,
+				FontFace = pfont(Enum.FontWeight.Bold),
+				TextSize = 16,
+				ZIndex = 90,
+			})
+			new("UICorner", { Parent = mb, CornerRadius = UDim.new(0, 8) })
+			new("UIStroke", { Parent = mb, Thickness = 1, Color = Color3.fromRGB(0, 0, 0) })
+			mb.MouseButton1Click:Connect(function()
+				if outline.Visible then
+					pcall(hideWindow)
+				else
+					pcall(showWindow)
+				end
+			end)
+		end)
+		pcall(function()
+			Hanami.Notify("Mobile", "Mobile mode: small menu, scaled HUD — tap OV-X (bottom-right) to toggle the menu.", 5)
+		end)
+	end)
+end
+end)()
 
 return Hanami
