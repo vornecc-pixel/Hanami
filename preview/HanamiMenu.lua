@@ -1314,6 +1314,28 @@ for _, meta in pairs(ITEMS) do
 	end
 end
 
+-- sorted, display-deduped item list for the menu's picker (lazy, built once)
+local itemListCache
+local function itemList()
+	if itemListCache then return itemListCache end
+	local keys = {}
+	for k in pairs(ITEMS) do keys[#keys + 1] = k end
+	table.sort(keys, function(a, b) return a < b end)
+	local seen = {}
+	local list = {}
+	for _, k in ipairs(keys) do
+		local meta = ITEMS[k]
+		local dkey = string.lower(meta.display)
+		if not seen[dkey] then
+			seen[dkey] = true
+			list[#list + 1] = { name = meta.name, display = meta.display }
+		end
+	end
+	table.sort(list, function(a, b) return string.lower(a.display) < string.lower(b.display) end)
+	itemListCache = list
+	return list
+end
+
 local function resolveItem(key)
 	local meta = ITEMS[key]
 	if meta then return meta, key end
@@ -1392,6 +1414,7 @@ local invOwnerName = "YOU"
 
 local staffCache = {}
 local finderQuery, finderResults = "", {}
+local finderExact = false
 local finderGen = 0
 
 local params
@@ -1581,20 +1604,26 @@ if GROUP_ID then
 end
 
 -- ─── item finder: search text → players carrying matching items ─────────────
-local function runFinder(text)
+local function runFinder(text, exact)
 	finderGen = finderGen + 1
 	local gen = finderGen
 	finderQuery = text or ""
+	finderExact = exact == true
 
 	task.defer(function()
 		task.wait(0.12)
 		if gen ~= finderGen then return end
 
+		local want = string.lower(finderQuery)
 		local terms = {}
-		for part in string.gmatch(string.lower(finderQuery), "[^,]+") do
-			part = (string.gsub(part, "^%s+", ""))
-			part = (string.gsub(part, "%s+$", ""))
-			if #part >= 2 then table.insert(terms, part) end
+		if finderExact then
+			if #want >= 1 then terms = { want } end
+		else
+			for part in string.gmatch(string.lower(finderQuery), "[^,]+") do
+				part = (string.gsub(part, "^%s+", ""))
+				part = (string.gsub(part, "%s+$", ""))
+				if #part >= 2 then table.insert(terms, part) end
+			end
 		end
 
 		if #terms == 0 then
@@ -1613,10 +1642,14 @@ local function runFinder(text)
 						if meta then
 							local dn, kn = string.lower(meta.display), string.lower(bareKey)
 							local matched = false
-							for _, term in ipairs(terms) do
-								if string.find(dn, term, 1, true) or string.find(kn, term, 1, true) then
-									matched = true
-									break
+							if finderExact then
+								matched = (string.lower(meta.name or "") == want) or dn == want or kn == want
+							else
+								for _, term in ipairs(terms) do
+									if string.find(dn, term, 1, true) or string.find(kn, term, 1, true) then
+										matched = true
+										break
+									end
 								end
 							end
 							if matched then
@@ -1636,10 +1669,21 @@ local function runFinder(text)
 						local dn = string.lower(tool.Name)
 						local kn = string.lower((string.gsub(tool.Name, "%s+", "")))
 						local matched = false
-						for _, term in ipairs(terms) do
-							if string.find(dn, term, 1, true) or string.find(kn, term, 1, true) then
+						if finderExact then
+							if dn == want or kn == want then
 								matched = true
-								break
+							else
+								local m2 = resolveItem(tool.Name)
+								if m2 and (string.lower(m2.name or "") == want or string.lower(m2.display or "") == want) then
+									matched = true
+								end
+							end
+						else
+							for _, term in ipairs(terms) do
+								if string.find(dn, term, 1, true) or string.find(kn, term, 1, true) then
+									matched = true
+									break
+								end
 							end
 						end
 						if matched then
@@ -1665,7 +1709,7 @@ end
 hudLoop(function()
 	while lifecycle.alive do
 		task.wait(2)
-		if #finderQuery >= 2 then runFinder(finderQuery) end
+		if #finderQuery > 0 then runFinder(finderQuery, finderExact) end
 	end
 end)
 -- ─── damage vignette (behind everything else) ──────────────────────────────
@@ -3350,6 +3394,17 @@ end)
 
 -- ─── export for the menu's Item Finder section + small debug surface ────────
 HanamiFinder.search = runFinder
+HanamiFinder.itemList = itemList
+HanamiFinder.findItem = function(canonical)
+	if type(canonical) ~= "string" or canonical == "" then return end
+	runFinder(canonical, true)
+end
+HanamiFinder.clear = function()
+	finderGen = finderGen + 1
+	finderResults = {}
+	finderQuery = ""
+	finderExact = false
+end
 HanamiFinder.results = function() return finderResults end
 HanamiFinder.itemCount = ITEM_COUNT
 HanamiFinder.iconFor = iconFor
@@ -4744,6 +4799,192 @@ do
 
 	local s5 = makeSection(colR, "Item Finder")
 	makeToggle(s5, "Item finder", "item_finder")
+
+	-- forward declarations (picker handlers close over these)
+	local pickerPicked, suppressBoxEvent = nil, false
+	local findGen = 0
+	local refreshFinderRows, clearFinderRows, startSearch
+	local finderBox, finderSummary -- forward-declared: picker handlers close over these
+
+	-- "Items to find" — the whole item index as a picker dropdown
+	local pickerOutline = new("Frame", {
+		Parent = s5,
+		Size = UDim2.new(1, 0, 0, 24),
+		BackgroundTransparency = 1,
+		LayoutOrder = nextRow(),
+	})
+	new("TextLabel", {
+		Parent = pickerOutline,
+		Size = UDim2.new(0.52, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "Items to find",
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local pickerValueOutline = new("Frame", {
+		Parent = pickerOutline,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.new(0.46, 0, 0, 20),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+	})
+	local pickerBtn = new("TextButton", {
+		Parent = pickerValueOutline,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BackgroundColor3 = BTN_BOTTOM,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+	})
+	gradientV(pickerBtn, BTN_TOP, BTN_BOTTOM)
+	local pickerValue = new("TextLabel", {
+		Parent = pickerBtn,
+		Position = UDim2.fromOffset(7, 0),
+		Size = UDim2.new(1, -26, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "Any item…",
+		TextColor3 = TEXT_FAINT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	new("ImageLabel", {
+		Parent = pickerBtn,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -6, 0.5, 0),
+		Size = UDim2.fromOffset(10, 8),
+		BackgroundTransparency = 1,
+		Image = DLL_ARROW,
+		ImageColor3 = Color3.fromRGB(180, 180, 180),
+		ScaleType = Enum.ScaleType.Fit,
+	})
+	local pickerList = new("ScrollingFrame", {
+		Parent = s5,
+		Size = UDim2.new(1, 0, 0, 132),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = TEXT_FAINT,
+		ScrollBarImageTransparency = 0.4,
+		ClipsDescendants = true,
+		Visible = false,
+		LayoutOrder = nextRow(),
+	})
+	new("UIListLayout", { Parent = pickerList, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) })
+	local pickerBuilt = false
+	pickerBtn.MouseButton1Click:Connect(function()
+		pickerList.Visible = not pickerList.Visible
+		if pickerList.Visible and not pickerBuilt then
+			pickerBuilt = true
+			local names = (HanamiFinder.itemList and HanamiFinder.itemList()) or {}
+			local anyRow = new("TextButton", {
+				Parent = pickerList,
+				Size = UDim2.new(1, 0, 0, 20),
+				BackgroundTransparency = 1,
+				Text = "",
+				AutoButtonColor = false,
+				LayoutOrder = 0,
+			})
+			new("TextLabel", {
+				Parent = anyRow,
+				Position = UDim2.fromOffset(8, 0),
+				Size = UDim2.new(1, -16, 1, 0),
+				BackgroundTransparency = 1,
+				Text = "— Any item —",
+				TextColor3 = TEXT_FAINT,
+				FontFace = pfont(Enum.FontWeight.Regular),
+				TextSize = 11,
+				TextXAlignment = Enum.TextXAlignment.Left,
+			})
+			anyRow.MouseButton1Click:Connect(function()
+				pickerList.Visible = false
+				pickerPicked = nil
+				pickerValue.Text = "Any item…"
+				pickerValue.TextColor3 = TEXT_FAINT
+				suppressBoxEvent = true
+				finderBox.Text = ""
+				suppressBoxEvent = false
+				if HanamiFinder.clear then HanamiFinder.clear() end
+				clearFinderRows()
+				finderSummary.Text = "Pick an item, or type 2+ characters…"
+			end)
+			if #names == 0 then
+				local note = new("TextLabel", {
+					Parent = pickerList,
+					Size = UDim2.new(1, 0, 0, 32),
+					BackgroundTransparency = 1,
+					Text = "Item index not replicated in this place — use the search box.",
+					TextColor3 = TEXT_FAINT,
+					FontFace = pfont(Enum.FontWeight.Regular),
+					TextSize = 10,
+					TextWrapped = true,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					LayoutOrder = 1,
+				})
+			end
+			for i, entry in ipairs(names) do
+				local row = new("TextButton", {
+					Parent = pickerList,
+					Size = UDim2.new(1, 0, 0, 20),
+					BackgroundTransparency = 1,
+					Text = "",
+					AutoButtonColor = false,
+					LayoutOrder = i,
+				})
+				local label = new("TextLabel", {
+					Parent = row,
+					Position = UDim2.fromOffset(8, 0),
+					Size = UDim2.new(1, -16, 1, 0),
+					BackgroundTransparency = 1,
+					Text = entry.display,
+					TextColor3 = TEXT,
+					FontFace = pfont(Enum.FontWeight.Regular),
+					TextSize = 11,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+				})
+				row.MouseEnter:Connect(function() label.TextColor3 = ACCENT end)
+				row.MouseLeave:Connect(function() label.TextColor3 = TEXT end)
+				row.MouseButton1Click:Connect(function()
+					pickerList.Visible = false
+					pickerPicked = entry.display
+					pickerValue.Text = entry.display
+					pickerValue.TextColor3 = TEXT
+					suppressBoxEvent = true
+					finderBox.Text = entry.display
+					suppressBoxEvent = false
+					if not Flags.item_finder then
+						finderSummary.Text = "Item finder is disabled — toggle it on above."
+						return
+					end
+					startSearch(entry.name, true)
+				end)
+			end
+		end
+	end)
+
+	startSearch = function(canonical, isExact)
+		findGen = findGen + 1
+		local gen = findGen
+		if isExact then
+			if HanamiFinder.findItem then HanamiFinder.findItem(canonical) end
+		else
+			if HanamiFinder.search then HanamiFinder.search(canonical) end
+		end
+		task.delay(0.35, function()
+			if gen == findGen then refreshFinderRows() end
+		end)
+	end
+
 	local finderOutline = new("Frame", {
 		Parent = s5,
 		Size = UDim2.new(1, 0, 0, 24),
@@ -4751,14 +4992,14 @@ do
 		BorderSizePixel = 0,
 		LayoutOrder = nextRow(),
 	})
-	local finderBox = new("TextBox", {
+	finderBox = new("TextBox", {
 		Parent = finderOutline,
 		Position = UDim2.fromOffset(1, 1),
 		Size = UDim2.new(1, -2, 1, -2),
 		BackgroundColor3 = BTN_BOTTOM,
 		BorderSizePixel = 0,
 		Text = "",
-		PlaceholderText = "Item name, comma separated…",
+		PlaceholderText = "…or type an item, comma separated…",
 		PlaceholderColor3 = TEXT_FAINT,
 		TextColor3 = TEXT,
 		FontFace = pfont(Enum.FontWeight.Regular),
@@ -4768,7 +5009,7 @@ do
 	})
 	gradientV(finderBox, BTN_TOP, BTN_BOTTOM)
 	new("UIPadding", { Parent = finderBox, PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) })
-	makeLabel(s5, "2+ characters — “axe, plank” finds either. Searches every player's attributes and backpacks. Click a result to pin that player in the Target Info Viewer.")
+	makeLabel(s5, "Pick from the dropdown or type 2+ characters — results are sorted by nearest player. Click a result to pin that player in the Target Info Viewer.")
 
 	local finderList = new("ScrollingFrame", {
 		Parent = s5,
@@ -4806,7 +5047,7 @@ do
 		local nm = new("TextLabel", {
 			Parent = row,
 			Position = UDim2.fromOffset(22, 0),
-			Size = UDim2.new(1, -122, 0, 18),
+			Size = UDim2.new(1, -190, 0, 18),
 			BackgroundTransparency = 1,
 			Text = "",
 			TextColor3 = TEXT,
@@ -4818,8 +5059,8 @@ do
 		local ct = new("TextLabel", {
 			Parent = row,
 			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -88, 0, 0),
-			Size = UDim2.fromOffset(60, 18),
+			Position = UDim2.new(1, -108, 0, 0),
+			Size = UDim2.fromOffset(56, 18),
 			BackgroundTransparency = 1,
 			Text = "",
 			TextColor3 = ACCENT,
@@ -4831,7 +5072,7 @@ do
 			Parent = row,
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, 0, 0, 0),
-			Size = UDim2.fromOffset(82, 18),
+			Size = UDim2.fromOffset(104, 18),
 			BackgroundTransparency = 1,
 			Text = "",
 			TextColor3 = TEXT_DIM,
@@ -4860,7 +5101,7 @@ do
 			end
 		end)
 	end
-	local finderSummary = new("TextLabel", {
+	finderSummary = new("TextLabel", {
 		Parent = s5,
 		Size = UDim2.new(1, 0, 0, 14),
 		BackgroundTransparency = 1,
@@ -4872,14 +5113,37 @@ do
 		LayoutOrder = nextRow(),
 	})
 
-	local function clearFinderRows()
+	clearFinderRows = function()
 		for _, r in ipairs(findRows) do
 			r.row.Visible = false
 			r.target = nil
 		end
 	end
-	local function refreshFinderRows()
+	refreshFinderRows = function()
 		local res = (HanamiFinder.results and HanamiFinder.results()) or {}
+		-- distance from our own character (fallback: camera), sorted nearest first
+		local origin
+		local lpChar = LocalPlayer and LocalPlayer.Character
+		local lpRoot = lpChar and (lpChar:FindFirstChild("HumanoidRootPart") or lpChar:FindFirstChild("Head"))
+		if lpRoot then origin = lpRoot.Position end
+		if not origin then
+			local cam = workspace.CurrentCamera
+			if cam then
+				local ok2, pos = pcall(function() return cam.CFrame.Position end)
+				if ok2 then origin = pos end
+			end
+		end
+		if origin then
+			for _, e in ipairs(res) do
+				local c = e.plr and e.plr.Character
+				local root = c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head"))
+				e.dist = (root and (root.Position - origin).Magnitude) or math.huge
+			end
+			table.sort(res, function(a, b)
+				if a.dist == b.dist then return (a.count or 0) > (b.count or 0) end
+				return (a.dist or math.huge) < (b.dist or math.huge)
+			end)
+		end
 		for i = 1, 12 do
 			local r = findRows[i]
 			local e = res[i]
@@ -4896,40 +5160,47 @@ do
 				end
 				r.name.Text = tostring((e.meta and e.meta.display) or "?")
 				r.count.Text = "×" .. tostring(e.count)
-				r.owner.Text = e.plr and tostring(e.plr.DisplayName or e.plr.Name) or ""
+				local ownerName = e.plr and tostring(e.plr.DisplayName or e.plr.Name) or "?"
+				local d = (e.dist and e.dist < math.huge) and string.format(" · %dm", math.floor(e.dist + 0.5)) or ""
+				r.owner.Text = ownerName .. d
+				r.owner.TextColor3 = (i == 1) and ACCENT or TEXT_DIM
 				r.target = e.plr
 			else
 				r.row.Visible = false
 				r.target = nil
 			end
 		end
-		local q = finderBox.Text or ""
-		if #q < 2 then
-			clearFinderRows()
-			finderSummary.Text = "Type at least 2 characters…"
-		elseif #res == 0 then
-			clearFinderRows()
-			finderSummary.Text = "No matches."
-		else
-			local extra = #res - 12
-			finderSummary.Text = (extra > 0) and ("Showing 12 of " .. #res .. " — click a row to pin that player.") or ("" .. #res .. " match(es) — click a row to pin that player.")
+		local label = pickerPicked
+		if not label then
+			local q = finderBox.Text or ""
+			if #q < 2 then
+				clearFinderRows()
+				finderSummary.Text = "Pick an item above, or type 2+ characters…"
+				return
+			end
+			label = q
 		end
+		if #res == 0 then
+			clearFinderRows()
+			finderSummary.Text = "No player has “" .. label .. "”."
+			return
+		end
+		local nearest = res[1]
+		local np = nearest.plr and tostring(nearest.plr.DisplayName or nearest.plr.Name) or "?"
+		local nd = (nearest.dist and nearest.dist < math.huge) and string.format(" · %dm away", math.floor(nearest.dist + 0.5)) or ""
+		finderSummary.Text = "Nearest: " .. np .. nd .. " — " .. #res .. " player(s) have it · click a row to pin"
 	end
-	local findGen = 0
 	finderBox:GetPropertyChangedSignal("Text"):Connect(function()
+		if suppressBoxEvent then return end
+		pickerPicked = nil
+		pickerValue.Text = "Any item…"
+		pickerValue.TextColor3 = TEXT_FAINT
 		if not Flags.item_finder then
 			clearFinderRows()
 			finderSummary.Text = "Item finder is disabled — toggle it on above."
 			return
 		end
-		findGen = findGen + 1
-		local gen = findGen
-		HanamiFinder.search(finderBox.Text)
-		task.delay(0.3, function()
-			if gen == findGen then
-				refreshFinderRows()
-			end
-		end)
+		startSearch(finderBox.Text, false)
 	end)
 	syncs[#syncs + 1] = function()
 		if not Flags.item_finder then
