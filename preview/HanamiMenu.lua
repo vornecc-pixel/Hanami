@@ -106,13 +106,158 @@ local FONT_FAMILIES = {
 }
 
 local THEMES = {
-	Gamesense = { Accent = Color3.fromRGB(153, 196, 39), Dark = Color3.fromRGB(124, 158, 32), Soft = Color3.fromRGB(120, 160, 30), Hex = "99c427" },
-	Crimson = { Accent = Color3.fromRGB(217, 69, 69), Dark = Color3.fromRGB(158, 38, 38), Soft = Color3.fromRGB(176, 52, 52), Hex = "d94545" },
-	Azure = { Accent = Color3.fromRGB(74, 163, 255), Dark = Color3.fromRGB(42, 110, 196), Soft = Color3.fromRGB(52, 128, 220), Hex = "4aa3ff" },
-	Amethyst = { Accent = Color3.fromRGB(176, 106, 255), Dark = Color3.fromRGB(122, 63, 204), Soft = Color3.fromRGB(134, 76, 224), Hex = "b06aff" },
-	Gold = { Accent = Color3.fromRGB(235, 183, 54), Dark = Color3.fromRGB(178, 124, 24), Soft = Color3.fromRGB(198, 138, 34), Hex = "ebb736" },
-	Mono = { Accent = Color3.fromRGB(205, 205, 205), Dark = Color3.fromRGB(140, 140, 140), Soft = Color3.fromRGB(160, 160, 160), Hex = "cdcdcd" },
+	Gamesense = { Accent = Color3.fromRGB(153, 196, 39), Dark = Color3.fromRGB(124, 158, 32), Soft = Color3.fromRGB(120, 160, 30), Hex = "99c427", Tint = 0 },
+	Crimson = { Accent = Color3.fromRGB(217, 69, 69), Dark = Color3.fromRGB(158, 38, 38), Soft = Color3.fromRGB(176, 52, 52), Hex = "d94545", Tint = 0.12 },
+	Azure = { Accent = Color3.fromRGB(74, 163, 255), Dark = Color3.fromRGB(42, 110, 196), Soft = Color3.fromRGB(52, 128, 220), Hex = "4aa3ff", Tint = 0.13 },
+	Amethyst = { Accent = Color3.fromRGB(176, 106, 255), Dark = Color3.fromRGB(122, 63, 204), Soft = Color3.fromRGB(134, 76, 224), Hex = "b06aff", Tint = 0.16 },
+	Gold = { Accent = Color3.fromRGB(235, 183, 54), Dark = Color3.fromRGB(178, 124, 24), Soft = Color3.fromRGB(198, 138, 34), Hex = "ebb736", Tint = 0.12 },
+	Mono = { Accent = Color3.fromRGB(205, 205, 205), Dark = Color3.fromRGB(140, 140, 140), Soft = Color3.fromRGB(160, 160, 160), Hex = "cdcdcd", Tint = 0.05 },
 }
+
+-- ============ palette engine: tint the neutral surfaces toward the accent ============
+local PaletteKit
+do
+	-- roles, as 0-255 channel tables (mock Color3 uses ints; game uses 0-1 floats — normalized via to255)
+	local BASE = {
+		BG = { 20, 20, 20 },
+		CHROME = { 40, 40, 40 },
+		CHROME_HI = { 60, 60, 60 },
+		OUTLINE = { 12, 12, 12 },
+		INLINE = { 40, 40, 40 },
+		BODY = { 23, 23, 23 },
+		TRACK = { 81, 81, 81 },
+		TRACK_DARK = { 68, 68, 68 },
+		BTN_TOP = { 84, 84, 84 },
+		BTN_BOTTOM = { 74, 74, 74 },
+		BTN_FACE = { 74, 74, 74 },
+		BTN_FACE_HOVER = { 99, 99, 99 },
+	}
+	local function to255(c)
+		local r = c.R or c.r or 0
+		local g = c.G or c.g or 0
+		local b = c.B or c.b or 0
+		if r <= 1 and g <= 1 and b <= 1 then
+			return r * 255, g * 255, b * 255
+		end
+		return r, g, b
+	end
+	local function colKey(c)
+		local r, g, b = to255(c)
+		return string.format("%d,%d,%d", math.floor(r + 0.5), math.floor(g + 0.5), math.floor(b + 0.5))
+	end
+	local function compute(accent, t)
+		local ar, ag, ab = to255(accent)
+		local out = {}
+		for role, base in pairs(BASE) do
+			out[role] = Color3.fromRGB(
+				math.floor(base[1] + (ar - base[1]) * t + 0.5),
+				math.floor(base[2] + (ag - base[2]) * t + 0.5),
+				math.floor(base[3] + (ab - base[3]) * t + 0.5)
+			)
+		end
+		return out
+	end
+	PaletteKit = {
+		compute = compute,
+		colKey = colKey,
+		base = function()
+			return compute({ R = 0, G = 0, B = 0 }, 0)
+		end,
+	}
+end
+-- current live palette (starts neutral; boot applies the default theme's tint)
+local currentPalette = PaletteKit.base()
+local sweepPalette
+do
+	local COLOR_PROPS = { "BackgroundColor3", "TextColor3", "ImageColor3", "ScrollBarImageColor3", "PlaceholderColor3" }
+	local function tryGet(obj, key)
+		local ok, v = pcall(function()
+			return obj[key]
+		end)
+		return ok and v or nil
+	end
+	local function trySet(obj, key, value)
+		pcall(function()
+			obj[key] = value
+		end)
+	end
+	local function isGradient(obj)
+		local ok, cls = pcall(function()
+			return obj.ClassName
+		end)
+		cls = (ok and cls) or rawget(obj, "__class") or ""
+		return cls == "UIGradient"
+	end
+	local function gradientPair(seq)
+		local ok, kps = pcall(function()
+			return seq.Keypoints
+		end)
+		if ok and kps and #kps == 2 then
+			return PaletteKit.colKey(kps[1].Value), PaletteKit.colKey(kps[2].Value)
+		end
+		local okA, a = pcall(function()
+			return seq[1]
+		end)
+		local okB, b = pcall(function()
+			return seq[2]
+		end)
+		if okA and okB and a and b then
+			return PaletteKit.colKey(a), PaletteKit.colKey(b)
+		end
+		return nil
+	end
+	local function descendants(root)
+		local out = {}
+		local queue = { root }
+		while #queue > 0 do
+			local cur = table.remove(queue)
+			out[#out + 1] = cur
+			local ok, children = pcall(function()
+				return cur:GetChildren()
+			end)
+			if ok and children then
+				for _, child in ipairs(children) do
+					queue[#queue + 1] = child
+				end
+			end
+		end
+		return out
+	end
+	sweepPalette = function(screenGui, palette, theme)
+		local pal = PaletteKit.compute(theme.Accent, theme.Tint or 0)
+		local objects = descendants(screenGui)
+		for role, oldColor in pairs(palette) do
+			local newColor = pal[role]
+			if PaletteKit.colKey(oldColor) ~= PaletteKit.colKey(newColor) then
+				local oldKey = PaletteKit.colKey(oldColor)
+				for _, obj in ipairs(objects) do
+					for _, prop in ipairs(COLOR_PROPS) do
+						local v = tryGet(obj, prop)
+						if v and PaletteKit.colKey(v) == oldKey then
+							trySet(obj, prop, newColor)
+						end
+					end
+					if isGradient(obj) then
+						local seq = tryGet(obj, "Color")
+						if seq then
+							local first, second = gradientPair(seq)
+							local trackKey = PaletteKit.colKey(palette.TRACK)
+							local trackDarkKey = PaletteKit.colKey(palette.TRACK_DARK)
+							local btnTopKey = PaletteKit.colKey(palette.BTN_TOP)
+							local btnBottomKey = PaletteKit.colKey(palette.BTN_BOTTOM)
+							if first == trackKey and second == trackDarkKey then
+								trySet(obj, "Color", ColorSequence.new(pal.TRACK, pal.TRACK_DARK))
+							elseif first == btnTopKey and second == btnBottomKey then
+								trySet(obj, "Color", ColorSequence.new(pal.BTN_TOP, pal.BTN_BOTTOM))
+							end
+						end
+					end
+				end
+				palette[role] = newColor
+			end
+		end
+	end
+end
 
 local function new(className, props, children)
 	local obj = Instance.new(className)
@@ -309,6 +454,7 @@ local DEFAULTS = {
 	notifications = true,
 	hit_marker_enabled = true,
 	menu_scale = 1,
+	notify_scale = 1,
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
@@ -670,8 +816,8 @@ local footerKey = new("TextLabel", {
 local notifyHolder = new("Frame", {
 	Name = "Notifications",
 	Parent = screenGui,
-	AnchorPoint = Vector2.new(0, 1),
-	Position = UDim2.new(0, 16, 1, -16),
+	AnchorPoint = Vector2.new(0, 0),
+	Position = UDim2.new(0, 16, 0, 30),
 	Size = UDim2.fromOffset(340, 600),
 	BackgroundTransparency = 1,
 	ZIndex = 30,
@@ -679,7 +825,7 @@ local notifyHolder = new("Frame", {
 new("UIListLayout", {
 	Parent = notifyHolder,
 	FillDirection = Enum.FillDirection.Vertical,
-	VerticalAlignment = Enum.VerticalAlignment.Bottom,
+	VerticalAlignment = Enum.VerticalAlignment.Top,
 	HorizontalAlignment = Enum.HorizontalAlignment.Left,
 	Padding = UDim.new(0, 6),
 	SortOrder = Enum.SortOrder.LayoutOrder,
@@ -697,10 +843,14 @@ function Hanami.Notify(title, text, duration)
 		return
 	end
 	notifyOrder = notifyOrder + 1
+	local notifyScale = clamp(tonumber(Flags.notify_scale) or 1, 0.7, 1.6)
+	local function px(v)
+		return math.max(1, math.floor(v * notifyScale + 0.5))
+	end
 	local note = new("Frame", {
 		Parent = notifyHolder,
-		Size = UDim2.fromOffset(300, 46),
-		BackgroundColor3 = OUTLINE,
+		Size = UDim2.fromOffset(px(300), px(46)),
+		BackgroundColor3 = currentPalette.OUTLINE,
 		BorderSizePixel = 0,
 		LayoutOrder = notifyOrder,
 		BackgroundTransparency = 1,
@@ -710,14 +860,14 @@ function Hanami.Notify(title, text, duration)
 		Parent = note,
 		Position = UDim2.fromOffset(1, 1),
 		Size = UDim2.new(1, -2, 1, -2),
-		BackgroundColor3 = Color3.fromRGB(22, 22, 22),
+		BackgroundColor3 = currentPalette.BODY,
 		BorderSizePixel = 0,
 		ZIndex = 31,
 	})
 	local noteBar = new("Frame", { -- accent bar
 		Parent = note,
 		Position = UDim2.fromOffset(0, 0),
-		Size = UDim2.new(0, 3, 1, 0),
+		Size = UDim2.new(0, px(3), 1, 0),
 		BackgroundColor3 = ACCENT,
 		BorderSizePixel = 0,
 		ZIndex = 32,
@@ -725,25 +875,25 @@ function Hanami.Notify(title, text, duration)
 	reg(noteBar, "accent")
 	local noteTitle = new("TextLabel", {
 		Parent = note,
-		Position = UDim2.fromOffset(10, 5),
-		Size = UDim2.new(1, -18, 0, 14),
+		Position = UDim2.fromOffset(px(10), px(5)),
+		Size = UDim2.new(1, -px(18), 0, px(14)),
 		BackgroundTransparency = 1,
-		Text = string.upper(title or "HANAMI"),
+		Text = string.upper(title or "OV-X"),
 		TextColor3 = ACCENT,
 		FontFace = zfont(Enum.FontWeight.Bold),
-		TextSize = 11,
+		TextSize = px(11),
 		TextXAlignment = Enum.TextXAlignment.Left,
 		ZIndex = 32,
 	})
 	new("TextLabel", {
 		Parent = note,
-		Position = UDim2.fromOffset(10, 21),
-		Size = UDim2.new(1, -18, 0, 16),
+		Position = UDim2.fromOffset(px(10), px(21)),
+		Size = UDim2.new(1, -px(18), 0, px(16)),
 		BackgroundTransparency = 1,
 		Text = text or "",
 		TextColor3 = TEXT,
 		FontFace = pfont(Enum.FontWeight.Regular),
-		TextSize = 13,
+		TextSize = px(13),
 		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		ZIndex = 32,
@@ -884,7 +1034,7 @@ local function showUnloaded()
 end
 
 -- disable every feature flag (menu/system flags keep their state)
-local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true }
+local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true }
 local function disableAllFeatures()
 	local count = 0
 	for name, default in pairs(DEFAULTS) do
@@ -1924,6 +2074,7 @@ do
 	end)
 end
 makeSlider(menuSection, "Menu scale", "menu_scale", 0.8, 1.2, 0.05, "x")
+makeSlider(menuSection, "Notify size", "notify_scale", 0.7, 1.6, 0.05, "x")
 makeToggle(menuSection, "Notifications", "notifications")
 makeToggle(menuSection, "Watermark", "watermark")
 -- Unload: two-step — first press arms a warning + cooldown, confirm after it
@@ -2297,6 +2448,7 @@ local function applyTheme(name)
 	ACCENT_DARK = theme.Dark
 	ACCENT_SOFT = theme.Soft
 	ICON_ON = theme.Accent
+	sweepPalette(screenGui, currentPalette, theme)
 	for _, entry in ipairs(themed) do
 		local obj, role = entry.obj, entry.role
 		if role == "accent" then
@@ -2560,6 +2712,7 @@ task.defer(function()
 end)
 selectTab("Combat")
 refreshKeyUI()
+sweepPalette(screenGui, PaletteKit.base(), THEMES[Flags.theme] or THEMES.Amethyst)
 Hanami.Notify("OV-X", "menu loaded — press INS to hide", 4)
 
 return Hanami
