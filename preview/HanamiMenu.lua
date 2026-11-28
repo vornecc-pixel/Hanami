@@ -3323,14 +3323,16 @@ local function renderESP()
 								local m = math.sqrt(adx * adx + ady * ady)
 								if m > 1 then
 									adx, ady = adx / m, ady / m
-									local apad = arrowSize + 10
-									local tx = math.huge
-									local ty = math.huge
-									if adx > 0 then tx = (vp.X - apad - cx) / adx elseif adx < 0 then tx = (-apad - cx) / adx end
-									if ady > 0 then ty = (vp.Y - apad - cy) / ady elseif ady < 0 then ty = (-apad - cy) / ady end
-									local t = math.min(tx, ty)
-									if t == math.huge or t < 0 then t = 120 end
-									local ax, ay = cx + adx * t, cy + ady * t
+									-- in sync with the silent aim FOV: arrows ride the FOV ring
+									-- (they mark enemies just beyond lock range); SA off -> CSHUD's
+									-- default fixed ring at 0.4 * min(viewport) around the centre
+									local rad
+									if Flags.sa_enabled then
+										rad = clamp(tonumber(Flags.sa_fov) or 90, 40, math.min(vp.X, vp.Y) * 0.5)
+									else
+										rad = math.min(vp.X, vp.Y) * 0.40
+									end
+									local ax, ay = cx + adx * rad, cy + ady * rad
 									usedArrow = usedArrow + 1
 									local a = arrowCells[usedArrow]
 									local akey = arrowSize * 1000 + arrowTextSize
@@ -4972,7 +4974,7 @@ UI.TIPS = {
 	traj_arc = "Trajectory arc: draws the bow silent-aim shot's predicted path with a green (hit) / red (miss) impact marker. Needs Snap on shot mode.",
 	wm_nospread = "Zeroes the client spread cone and bloom. If hits stop landing, the server may re-check the cone — turn back off.",
 	sa_enabled = "Silent aim: rewrites Fire packets toward the locked target. Works on firearms and bows.",
-	sa_fov = "Silent aim field-of-view radius in pixels around the cursor.",
+	sa_fov = "Silent aim field-of-view radius in pixels around the crosshair (screen centre).",
 	sa_mode = "Which silent aim to use: 'Silent aim' (vault: seed-claim, missiles straight at the target) or 'Snap on shot' (OVX: claimId-claim + bow lead arc support). Bow & lead arc only works in Snap on shot mode.",
 	sa_bow = "Bow & lead arc. Only works with Snap on shot — forced off in Silent aim mode. Aims with a ballistic arc, leading moving targets.",
 	sa_bow_lead = "How far ahead of a moving target to aim, 0 disables lead, 1.5 anticipates most. Only with Bow & lead arc on.",
@@ -9529,13 +9531,23 @@ end)()
 		return dummyCache
 	end
 
+	-- the aim point in this game is the screen centre (camera-relative mouse
+	-- look) — NOT the raw OS cursor, which wanders off (locked menus, inventory
+	-- screens, top-bar hover). Every SA visual and the FOV filter anchor here.
+	local function screenCenter()
+		local cam = workspace and workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize
+		if vp then return Vector2.new(vp.X * 0.5, vp.Y * 0.5) end
+		local ok, m = pcall(function() return UserInputService:GetMouseLocation() end)
+		return (ok and m and Vector2.new(m.X or 0, m.Y or 0)) or Vector2.new(0, 0)
+	end
+
 	local function getTarget()
 		local ws = workspace
 		if not ws then return nil end
 		local camera = ws.CurrentCamera
 		if not camera then return nil end
-		local m = UserInputService:GetMouseLocation()
-		local crosshair = Vector2.new(m.X, m.Y)
+		local crosshair = screenCenter()
 		local fov = tonumber(Flags.sa_fov) or 90
 		local maxd = tonumber(Flags.sa_max_dist) or 0
 		local teamChk = Flags.sa_team_check
@@ -9594,18 +9606,6 @@ end)()
 			end)
 		end
 		return best
-	end
-
-	-- mouse position in espLayer/viewport space: WorldToViewportPoint (which
-	-- every aligned ESP overlay uses) excludes the Roblox top-bar inset, while
-	-- UserInputService:GetMouseLocation includes it — subtract it or the
-	-- snapline/FOV anchor floats one bar-height below the cursor
-	local function guiMousePos()
-		local m = UserInputService:GetMouseLocation()
-		local ok2, inset = pcall(function() return game:GetService("GuiService"):GetGuiInset() end)
-		local ix = (ok2 and typeof(inset) == "Vector2") and inset.X or 0
-		local iy = (ok2 and typeof(inset) == "Vector2") and inset.Y or 0
-		return m.X - ix, m.Y - iy
 	end
 
 	-- overlay drawings: FOV ring, snapline, target crosshair (frame-pooled)
@@ -9791,10 +9791,10 @@ end)()
 			end
 			pcall(refreshRemotes)
 			pcall(refreshBowRemotes)
-			local mX, mY = guiMousePos()
+			local centerPt = screenCenter()
 			local fov = tonumber(Flags.sa_fov) or 90
 			fovRing.Size = UDim2.fromOffset(fov * 2, fov * 2)
-			fovRing.Position = UDim2.fromOffset(mX, mY)
+			fovRing.Position = UDim2.fromOffset(centerPt.X, centerPt.Y)
 			fovRing.Visible = Flags.sa_show_fov and true or false
 			saFrame = saFrame + 1
 			if saFrame % 2 == 1 then
@@ -9810,7 +9810,7 @@ end)()
 				if okSp and onScreen and sp.Z > 0 then
 					local covered = not rayClear(cam.CFrame.Position, tgt.part.Position, tgt.model)
 					local col = covered and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(60, 255, 60)
-					if wantSnap then placeSnap(mX, mY, sp.X, sp.Y, col) else snapLineF.Visible = false end
+					if wantSnap then placeSnap(centerPt.X, centerPt.Y, sp.X, sp.Y, col) else snapLineF.Visible = false end
 					if wantCross then setCross(sp.X, sp.Y, col) else crossV.Visible = false; crossH.Visible = false end
 				else
 					snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
@@ -10069,8 +10069,7 @@ pcall(installBowHeldView)
 				end
 				return saTgt
 			end
-			local m = UserInputService:GetMouseLocation()
-			local crosshair = Vector2.new(m.X, m.Y)
+			local crosshair = screenCenter()
 			local fov = tonumber(Flags.sa_fov) or 90
 			local maxd = tonumber(Flags.sa_max_dist) or 0
 			local bone = tostring(Flags.sa_bone or "Head")
@@ -11462,16 +11461,31 @@ end)()
 		for k in pairs(ltmStash) do ltmStash[k] = nil end
 	end
 
-	-- whole-token matching: "hand" must match the hand part but NOT "Handguard"
+	-- gun-part tokens win first: any naming scheme that flags the part as gun
+	-- hardware (HandGuard, Hand_Guard, "hand guard", fore-end rails…) is NEVER
+	-- a hand for chams purposes — this is what keeps the two systems independent
+	local GUN_TOKENS = {
+		handguard = true, guard = true, guards = true, rail = true, rails = true,
+		barrel = true, receiver = true, slide = true, trigger = true, bolt = true,
+		chamber = true, mag = true, magazine = true, pump = true, scope = true,
+		stock = true, suppressor = true, compensator = true, shroud = true,
+		sight = true, clip = true, ammo = true, muzzle = true, flash = true,
+	}
 	local HAND_TOKENS = {
-		upperarm = true, lowerarm = true, hand = true, hands = true, glove = true,
-		gloves = true, sleeve = true, sleeves = true, wrist = true, wrists = true,
+		upperarm = true, lowerarm = true, forearm = true, forearms = true,
+		hand = true, hands = true, glove = true, gloves = true,
+		sleeve = true, sleeves = true, wrist = true, wrists = true,
 		finger = true, fingers = true, thumb = true, thumbs = true,
 	}
 	local function isHandPart(part)
 		local n = string.lower(tostring(part.Name))
 		if string.find(n, "handle", 1, true) then return false end
+		local tokens = {}
 		for token in string.gmatch(n, "%a+") do
+			if GUN_TOKENS[token] then return false end
+			tokens[#tokens + 1] = token
+		end
+		for _, token in ipairs(tokens) do
 			if HAND_TOKENS[token] then return true end
 			-- tolerate the l/r suffix (HandL/HandR -> hand)
 			if #token > 2 then
