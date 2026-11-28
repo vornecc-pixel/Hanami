@@ -496,6 +496,8 @@ local DEFAULTS = {
 	sa_manip = false,         -- bullet manipulation (guns): strip CanQuery on wall parts + fire-frame camera snap
 	sa_manip_dist = 30,       -- engage only within this distance of the locked target
 	sa_manip_maxparts = 3,    -- max wall parts to disable CanQuery on
+	sa_peek = false,          -- gun peek: sidestep the character so the muzzle clears cover; shot fires naturally
+	sa_peek_offset = 8,       -- max sidestep studs to search for a clear firing spot
 	-- Triggerbot (OVX port; reuses the silent-aim lock/FOV)
 	tb_enabled = false,
 	tb_npc = true,
@@ -4986,6 +4988,8 @@ UI.TIPS = {
 	sa_manip = "Bullet Manipulation (guns only): locked + covered target within Manipulation dist — disables CanQuery on up to N wall parts so the client bullet raycast passes through, and snaps the camera at the target for the fire frame only (restored before render, invisible). CanQuery is client-side only: a server-side LOS check can still reject the damage.",
 	sa_manip_dist = "Max camera-to-target distance for Bullet Manipulation to engage.",
 	sa_manip_maxparts = "Max number of blocking parts Bullet Manipulation may strip CanQuery from. Terrain and (other) characters are never touched.",
+	sa_peek = "Gun Peek (guns only): locked + covered target — sidesteps your character so the muzzle clears cover and the shot goes out naturally (no redirect, fires legally, no packet forgery). Falls back to Bullet Manipulation / redirect when no clear sidestep exists. Camera holds on the target while peeked, then snaps back.",
+	sa_peek_offset = "Max studs to sidestep around cover looking for a firing spot (searched in rings of 2 studs).",
 	ka_enabled = "Kill aura: auto-swings the held melee tool at the nearest player/NPC in reach.",
 	w_enabled = "World ESP: draws name + distance for trees, rocks, loot, mobs, vehicles, airdrops etc.",
 	af_enabled = "Auto farm: auto-equips a melee tool and strikes nearby nodes (weakspots first).",
@@ -5941,6 +5945,8 @@ do
 	makeToggle(aimbot, "Bullet Manipulation", "sa_manip")
 	makeSlider(aimbot, "Manipulation dist", "sa_manip_dist", 5, 100, 5, "m")
 	makeSlider(aimbot, "Manipulation parts", "sa_manip_maxparts", 1, 10, 1, "")
+	makeToggle(aimbot, "Gun Peek", "sa_peek")
+	makeSlider(aimbot, "Peek distance", "sa_peek_offset", 2, 20, 1, "m")
 	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Guns redirect the Fire packet (drop-compensated + lead) and claim Hit after flight; bows bend shared.HeldViewCFrame. Bullet Manipulation: covered target in range — the client bullet raycast is pushed through the blocking wall parts (CanQuery off for one frame) and the camera snaps at the target only between the gun lift and restore. Client-side only — a server LOS check can still reject the shot.")
 
 	local triggerbot = makeSection(colL, "Triggerbot")
@@ -9589,6 +9595,97 @@ end)()
 		return false
 	end
 
+	-- ── GUN PEEK (sidestep so the muzzle clears cover) ─────────────────────
+	-- OVX gun-peek port, teleport mode. When a covered target is locked and
+	-- sa_peek is on, the Fire hook sidesteps the character during the shot so
+	-- the muzzle clears cover; the shot fires NATURALLY (origin untouched, no
+	-- redirect, no claim suppression) — this frame's shot goes out from home,
+	-- the next ones fire legally from around cover. Teleport only: the Desync
+	-- Peek variant needs OVX's character-desync module, which Hanami does not
+	-- have (and it is marked EXPERIMENTAL / rejected shots in OVX itself).
+	local bpHome, bpPeekPos, bpPeekUntil = nil, nil, 0
+
+	local function gunPeekStop()
+		if not bpHome then return end
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then pcall(function() hrp.CFrame = bpHome end) end
+		bpHome, bpPeekPos, bpPeekUntil = nil, nil, 0
+	end
+
+	-- sidestep candidate with a clear line from the future eye to the aim point
+	local function gunPeekFind(tgt, eye)
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then return nil end
+		local aimPoint = (tgt.part and tgt.part.Parent and tgt.part.Position) or tgt.point
+		local eyeUp = eye.Y - hrp.Position.Y
+		local maxBend = tonumber(Flags.sa_peek_offset) or 8
+		local r = 2
+		while r <= maxBend do
+			for i = 0, 11 do
+				local ang = (i / 12) * math.pi * 2
+				local cand = hrp.Position + Vector3.new(math.cos(ang) * r, 0, math.sin(ang) * r)
+				if rayClear(cand + Vector3.new(0, eyeUp, 0), aimPoint, tgt.model) then return cand end
+			end
+			r = r + 2
+		end
+		return nil
+	end
+
+	-- returns true when the peek is (now) active for this shot; false when no
+	-- clear sidestep exists (caller falls back to manipulation / redirect)
+	local function gunPeekStart(tgt, eye)
+		if bpHome then
+			-- already peeked: extend the window
+			bpPeekUntil = os.clock() + 0.3
+			return true
+		end
+		local cand = gunPeekFind(tgt, eye)
+		if not cand then return false end
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then return false end
+		bpHome = hrp.CFrame
+		bpPeekPos = cand
+		bpPeekUntil = os.clock() + 0.3
+		pcall(function() hrp.CFrame = CFrame.new(cand) * bpHome.Rotation end)
+		return true
+	end
+
+	-- hold the peek until the window lapses or the lock drops
+	trackConnection(RunService.Heartbeat:Connect(function()
+		if not bpHome then return end
+		local tgt = _saTarget
+		if os.clock() > bpPeekUntil or not (tgt and tgt.part and tgt.part.Parent) then
+			gunPeekStop()
+			return
+		end
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then
+			gunPeekStop()
+			return
+		end
+		pcall(function() hrp.CFrame = CFrame.new(bpPeekPos) * bpHome.Rotation end)
+	end))
+	trackConnection({ Disconnect = gunPeekStop })
+
+	-- camera holds the crosshair on the locked target while peeked
+	if type(RunService.BindToRenderStep) == "function" then
+		local ok = pcall(function()
+			RunService:BindToRenderStep("HanamiSAPeekCam", Enum.RenderPriority.Camera.Value + 1, function()
+				if not bpHome then return end
+				local tgt = _saTarget
+				local cam = workspace and workspace.CurrentCamera
+				if cam and tgt and tgt.part and tgt.part.Parent then
+					pcall(function() cam.CFrame = CFrame.lookAt(cam.CFrame.Position, tgt.part.Position) end)
+				end
+			end)
+		end)
+		if ok then
+			trackConnection({ Disconnect = function()
+				pcall(function() RunService:UnbindFromRenderStep("HanamiSAPeekCam") end)
+			end })
+		end
+	end
+
 	-- target acquisition shared by both modes (live position is re-read at fire time)
 	local function pickBone(model, bone, crosshair, camera)
 		if bone == "Head" then
@@ -10207,6 +10304,21 @@ pcall(installBowHeldView)
 						local a = { ... }
 						local tgt = _saTarget
 						if tgt and typeof(a[1]) == "Vector3" then
+							-- GUN PEEK: covered target -> sidestep the character so
+							-- the muzzle clears cover. This shot fires NATURALLY
+							-- (origin untouched, no redirect) — the next shots fire
+							-- legally from around cover. No clear sidestep -> fall
+							-- through to manipulation / redirect instead.
+							do
+								local livePoint = (tgt.part and tgt.part.Parent and tgt.part.Position) or tgt.point
+								if Flags.sa_peek and typeof(livePoint) == "Vector3"
+									and not rayClear(a[1], livePoint, tgt.model) then
+									if gunPeekStart(tgt, a[1]) then
+										saRedirectAt = os.clock()
+										return old(self, ...)
+									end
+								end
+							end
 							-- guns: real projectiles — redirect along the compensated
 							-- arc solve (lead included); claim after actual flight time.
 							-- vault: claim with the a[3] seed instead; skip when the

@@ -28,6 +28,7 @@ KEYS (when no text box is focused)
   F6  toggle silent aim        F8  cycle claim mode (flight / instant / fixed 0.15)
   F7  flat-fire g=0 <-> auto   F9  toggle Range override (forces tool Range=100000)
   F10 toggle bow bend path     F11 toggle Bullet Manipulation (CanQuery wall penetration + fire-frame cam snap)
+  F12 toggle Gun Peek (sidestep so the muzzle clears cover; covered shot = natural fire)
 
 EVERYTHING ELSE via the console, e.g.:
   SATest.set("mode", "vault")   -- claim id source: "snap" a[4].id (default) | "vault" a[3] seed
@@ -39,6 +40,8 @@ EVERYTHING ELSE via the console, e.g.:
   SATest.set("manipulation", true) -- guns: penetrate walls (CanQuery off on blocking parts) + fire-frame camera snap; client-side only
   SATest.set("manipDist", 30)      -- engage manipulation only within this studs distance
   SATest.set("manipMaxParts", 3)   -- max blocking parts to strip CanQuery from
+  SATest.set("peek", true)       -- gun peek: covered shot sidesteps the body; falls back to redirect if no sidestep
+  SATest.set("peekOffset", 8)    -- max studs to search for a clear sidestep (rings of 2)
   SATest.set("teamCheck", true) -- skip teammates
   SATest.unload()               -- stop, restore Range attrs, remove panel
 
@@ -53,6 +56,9 @@ FAILURE GUIDE
                                   blocking parts pushes the client bullet ray
                                   through; a server LOS check can still reject
                                   the damage (that's the hard ceiling of this trick)
+                               — or F12 gun peek: the body sidesteps so the
+                                  muzzle clears cover; covered shot fires naturally
+                                  and the next ones are legal from around cover
   * Hits land but sound/no marker: HitMarker is server->client, you cannot
     call it — count its absence vs presence instead of calling it.
   * Markers arrive instantly for far targets: claim fired before the bullet
@@ -109,6 +115,8 @@ SA = {
 	manipulation = false,   -- guns: strip CanQuery on wall parts + fire-frame camera snap (client-side only)
 	manipDist = 30,         -- engage manipulation only within this studs distance
 	manipMaxParts = 3,      -- max blocking parts to strip CanQuery from
+	peek = false,           -- gun peek: sidestep so the muzzle clears cover; covered shot fires naturally
+	peekOffset = 8,         -- max studs to search for a clear sidestep (rings of 2)
 	hud = true,             -- panel + Drawing helpers
 
 	-- diagnostics
@@ -117,6 +125,7 @@ SA = {
 	suppressed = 0,
 	skippedNoPart = 0,
 	manipRuns = 0,          -- frames the manipulation actually engaged
+	peeks = 0,              -- covered shots passed through for the peek
 	lastFire = nil,         -- { dist, flight, claimId, mode, t, bone, name }
 	logBuf = {},
 }
@@ -359,6 +368,91 @@ if not manipBound then
 	manipFallback = RunService.RenderStepped:Connect(function() manipSnap() manipRestore() end)
 end
 
+----------------------------------------------------------------------
+-- gun peek (OVX port, teleport mode) — covered targets: sidestep the
+-- character so the muzzle clears cover. The covered shot fires NATURALLY
+-- (origin untouched, no redirect, no claim suppression); subsequent shots
+-- fire legally from around cover. No clear sidestep -> shot falls back to
+-- the redirect/manipulation path instead. The Desync Peek variant needs
+-- OVX's desync module, which this test does not have.
+----------------------------------------------------------------------
+local bpPeekHome, bpPeekPos, bpPeekUntil = nil, nil, 0
+
+local function gunPeekStop()
+	if not bpPeekHome then return end
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	if hrp then pcall(function() hrp.CFrame = bpPeekHome end) end
+	bpPeekHome, bpPeekPos, bpPeekUntil = nil, nil, 0
+end
+
+local function gunPeekFind(tgt, eye)
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return nil end
+	local aimPoint = (tgt.part and tgt.part.Parent and tgt.part.Position) or tgt.point
+	local eyeUp = eye.Y - hrp.Position.Y
+	local maxBend = tonumber(SA.peekOffset) or 8
+	local r = 2
+	while r <= maxBend do
+		for i = 0, 11 do
+			local ang = (i / 12) * math.pi * 2
+			local cand = hrp.Position + V3(math.cos(ang) * r, 0, math.sin(ang) * r)
+			if clearLOS(cand + V3(0, eyeUp, 0), aimPoint, tgt.model) then return cand end
+		end
+		r = r + 2
+	end
+	return nil
+end
+
+local function gunPeekStart(tgt, eye)
+	if bpPeekHome then
+		bpPeekUntil = os.clock() + 0.3
+		return true
+	end
+	local cand = gunPeekFind(tgt, eye)
+	if not cand then return false end
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+	bpPeekHome = hrp.CFrame
+	bpPeekPos = cand
+	bpPeekUntil = os.clock() + 0.3
+	pcall(function() hrp.CFrame = CFrame.new(cand) * bpPeekHome.Rotation end)
+	return true
+end
+
+local peekHoldConn = RunService.Heartbeat:Connect(function()
+	if not bpPeekHome then return end
+	local l = locked
+	if os.clock() > bpPeekUntil or not (l and l.part and l.part.Parent) then
+		gunPeekStop()
+		return
+	end
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		gunPeekStop()
+		return
+	end
+	pcall(function() hrp.CFrame = CFrame.new(bpPeekPos) * bpPeekHome.Rotation end)
+end)
+
+local PEEK_CAM_BIND = "SATPeekCam"
+local function peekCamHold()
+	if not bpPeekHome then return end
+	local l = locked
+	local cam = workspace and workspace.CurrentCamera
+	if cam and l and l.part and l.part.Parent then
+		pcall(function() cam.CFrame = CFrame.lookAt(cam.CFrame.Position, l.part.Position) end)
+	end
+end
+local peekCamFallback = nil
+if type(RunService.BindToRenderStep) == "function" then
+	local ok = pcall(function() RunService:BindToRenderStep(PEEK_CAM_BIND, Enum.RenderPriority.Camera.Value + 1, peekCamHold) end)
+	if not ok then
+		peekCamFallback = RunService.RenderStepped:Connect(peekCamHold)
+	end
+else
+	peekCamFallback = RunService.RenderStepped:Connect(peekCamHold)
+end
+
 local function pickBone(model)
 	local order = { SA.bone }
 	for _, n in ipairs(BONE_FALLBACKS) do if n ~= SA.bone then order[#order + 1] = n end end
@@ -509,6 +603,21 @@ local function installHook()
 		if not (tgt and typeof(a[1]) == "Vector3") then
 			log("no lock or origin not a Vector3 — passthrough")
 			return nil
+		end
+		-- GUN PEEK: covered target -> sidestep the character so the muzzle
+		-- clears cover. This shot fires NATURALLY (origin untouched, no
+		-- redirect, no suppression). No clear sidestep -> fall through to the
+		-- redirect / manipulation path instead.
+		do
+			local livePoint = (tgt.part and tgt.part.Parent and tgt.part.Position) or tgt.point
+			if SA.peek and typeof(livePoint) == "Vector3"
+				and not clearLOS(a[1], livePoint, tgt.model) then
+				if gunPeekStart(tgt, a[1]) then
+					SA.peeks = SA.peeks + 1
+					log("PEEK  covered shot — firing naturally; sidestep armed (%d)", SA.peeks)
+					return "passthrough"
+				end
+			end
 		end
 		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
 		local speed = speedFor(tool)
@@ -783,10 +892,10 @@ local function hudTick()
 	local lines = {
 		string.format("SATest  SA:%s  mode:%s  g:%s  claim:%s  lead:%.2f",
 			SA.enabled and "ON " or "OFF", tostring(SA.mode), gtxt, tostring(SA.claim), tonumber(SA.lead) or 0),
-		string.format("range:%s  bow:%s  fov:%d  bone:%s  manip:%s", SA.rangeOverride and "ON " or "off",
-			SA.bow and "ON " or "off", tonumber(SA.fov) or 0, tostring(SA.bone), SA.manipulation and "ON " or "off"),
+		string.format("range:%s  bow:%s  fov:%d  bone:%s  manip:%s  peek:%s", SA.rangeOverride and "ON " or "off",
+			SA.bow and "ON " or "off", tonumber(SA.fov) or 0, tostring(SA.bone), SA.manipulation and "ON " or "off", SA.peek and "ON" or "off"),
 			lockLine,
-		string.format("shots:%d  markers:%d  silent~:%d  suppressed:%d  manip:%d", SA.shots, SA.markers, silent, SA.suppressed, SA.manipRuns),
+		string.format("shots:%d  markers:%d  silent~:%d  suppressed:%d  manip:%d  peeks:%d", SA.shots, SA.markers, silent, SA.suppressed, SA.manipRuns, SA.peeks),
 		last,
 	}
 	for i = 1, 4 do
@@ -834,7 +943,8 @@ local function onKey(input, _gps)
 	elseif kc == Enum.KeyCode.F8 then cycleClaim() log("claim mode -> %s", tostring(SA.claim))
 	elseif kc == Enum.KeyCode.F9 then SA.rangeOverride = not SA.rangeOverride if not SA.rangeOverride then restoreRanges(nil) end log("range override %s", SA.rangeOverride and "ON" or "OFF")
 	elseif kc == Enum.KeyCode.F10 then SA.bow = not SA.bow log("bow bend %s", SA.bow and "ON" or "OFF")
-	elseif kc == Enum.KeyCode.F11 then SA.manipulation = not SA.manipulation if not SA.manipulation then manipRestore() end log("manipulation %s (engagements:%d)", SA.manipulation and "ON" or "OFF", SA.manipRuns) end
+	elseif kc == Enum.KeyCode.F11 then SA.manipulation = not SA.manipulation if not SA.manipulation then manipRestore() end log("manipulation %s (engagements:%d)", SA.manipulation and "ON" or "OFF", SA.manipRuns)
+	elseif kc == Enum.KeyCode.F12 then SA.peek = not SA.peek if not SA.peek then gunPeekStop() end log("gun peek %s (engagements:%d)", SA.peek and "ON" or "OFF", SA.peeks) end
 end
 
 ----------------------------------------------------------------------
@@ -872,7 +982,7 @@ pcall(installHook)
 pcall(installBow)
 pcall(installFlightCapture)
 refreshRemotes()
-log("loaded — guns redirect Fire a[2], claim after flight. F1 panel, F6 SA, F7 flat g, F8 claim mode, F9 range, F10 bow, F5 lead.")
+log("loaded — guns redirect Fire a[2], claim after flight. F1 panel, F6 SA, F7 flat g, F8 claim mode, F9 range, F10 bow, F11 manip, F12 peek, F5 lead.")
 log("mode=%s  bone=%s  fov=%d  disable Hanami SA to avoid double redirect!", SA.mode, SA.bone, SA.fov)
 
 ----------------------------------------------------------------------
@@ -887,11 +997,13 @@ SA.set = function(key, value)
 	elseif key == "claim" then value = tostring(value) if value ~= "flight" and value ~= "instant" and value ~= "fixed" then return false end SA.claim = value
 	elseif key == "manipDist" then SA.manipDist = math.max(1, math.min(500, tonumber(value) or 30))
 	elseif key == "manipMaxParts" then SA.manipMaxParts = math.max(1, math.min(10, math.floor(tonumber(value) or 3)))
-	elseif key == "flatFire" or key == "rangeOverride" or key == "bow" or key == "bowInstant" or key == "npc" or key == "teamCheck" or key == "visibleOnly" or key == "hud" or key == "manipulation" then
+	elseif key == "peekOffset" then SA.peekOffset = math.max(2, math.min(20, tonumber(value) or 8))
+	elseif key == "flatFire" or key == "rangeOverride" or key == "bow" or key == "bowInstant" or key == "npc" or key == "teamCheck" or key == "visibleOnly" or key == "hud" or key == "manipulation" or key == "peek" then
 		local v = value
 		if type(v) == "string" then v = (v == "true" or v == "1" or v == "on") end
 		SA[key] = v and true or false
 		if key == "rangeOverride" and not SA.rangeOverride then restoreRanges(nil) end
+		if key == "peek" and not SA.peek then gunPeekStop() end
 	else
 		log("no such key: %s", tostring(key))
 		return false
@@ -909,6 +1021,10 @@ SA.unload = function()
 	pcall(function() RunService:UnbindFromRenderStep(MANIP_RESTORE_BIND) end)
 	if manipFallback then pcall(function() manipFallback:Disconnect() end) end
 	manipRestore()
+	pcall(function() RunService:UnbindFromRenderStep(PEEK_CAM_BIND) end)
+	if peekCamFallback then pcall(function() peekCamFallback:Disconnect() end) end
+	pcall(function() peekHoldConn:Disconnect() end)
+	gunPeekStop()
 	for _, c in pairs(conns) do pcall(function() c:Disconnect() end) end
 	if bowOrigHV and bowHVTarget and type(restorefunction) == "function" then pcall(restorefunction, bowOrigHV, bowHVTarget) end
 	bowOrigHV, bowHVTarget, bowHooked = nil, nil, false
