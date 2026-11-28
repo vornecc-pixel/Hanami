@@ -1024,29 +1024,37 @@ pcall(function()
 	cursorSpinTween = TweenService:Create(cursorSpin, TweenInfo.new(9, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), { Rotation = 360 })
 	cursorSpinTween:Play()
 end)
--- MouseBehavior stays Default in every state (free mouse); the custom glyph
--- shows only while the menu is open — otherwise the hardware cursor returns
+-- menu open: mouse is free (Default) + custom glyph.
+-- menu hidden/unloaded: mouse is LOCKED again (LockCenter) — the game takes
+-- over the camera like it always should
 setMenuCursor = function(active)
-	pcall(function()
-		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-	end)
-	pcall(function()
-		UserInputService.MouseIconEnabled = not active
-	end)
-	pcall(function()
-		local mouse = LocalPlayer:GetMouse()
-		if mouse then
-			mouse.Icon = ""
-		end
-	end)
 	if active and not unloaded then
+		pcall(function()
+			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		end)
+		pcall(function()
+			UserInputService.MouseIconEnabled = false
+		end)
+		pcall(function()
+			local mouse = LocalPlayer:GetMouse()
+			if mouse then
+				mouse.Icon = ""
+			end
+		end)
 		cursor.Visible = true
 	else
+		pcall(function()
+			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+		end)
+		pcall(function()
+			UserInputService.MouseIconEnabled = true
+		end)
 		cursor.Visible = false
 	end
 end
--- track the hardware cursor each frame (a single property write) and keep
--- the mouse free (first-person camera scripts re-lock it constantly)
+-- track the hardware cursor each frame (a single property write).
+-- menu open: mouse stays free (first-person camera scripts re-lock it
+-- constantly). menu hidden/unloaded: mouse stays locked (LockCenter).
 do
 	local cursorRun
 	pcall(function()
@@ -1054,6 +1062,19 @@ do
 	end)
 	if cursorRun and cursorRun.Heartbeat then
 		trackConnection(cursorRun.Heartbeat:Connect(function()
+			local menuOpen = false
+			pcall(function()
+				menuOpen = (not unloaded) and outline.Visible
+			end)
+			if not menuOpen then
+				pcall(function()
+					if UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+						UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+					end
+				end)
+				cursor.Visible = false
+				return
+			end
 			pcall(function()
 				if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
 					UserInputService.MouseBehavior = Enum.MouseBehavior.Default
