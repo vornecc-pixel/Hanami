@@ -1758,18 +1758,70 @@ local function makeSection(host, title)
 		Padding = UDim.new(0, 10),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	})
-	new("TextLabel", {
+	-- header row: title left, minimize button right (collapses the section to
+	-- just this header)
+	local header = new("Frame", {
 		Parent = body,
 		Size = UDim2.new(1, 0, 0, 15),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		LayoutOrder = 0,
+	})
+	new("TextLabel", {
+		Parent = header,
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(1, -18, 1, 0),
 		BackgroundTransparency = 1,
 		Text = title,
 		TextColor3 = Color3.fromRGB(198, 198, 198),
 		FontFace = pfont(Enum.FontWeight.Bold),
 		TextSize = 13,
 		TextXAlignment = Enum.TextXAlignment.Left,
-		LayoutOrder = 0,
 	})
-	return body
+	local minGlyph = new("TextButton", {
+		Parent = header,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(15, 15),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "−",
+		TextColor3 = TEXT_FAINT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 14,
+	})
+	-- content stack: everything the caller adds lands here; toggling Visible
+	-- collapses the whole section (AutomaticSize reflows outline + column)
+	local content = new("Frame", {
+		Name = "Content",
+		Parent = body,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		LayoutOrder = 1,
+	})
+	new("UIListLayout", {
+		Parent = content,
+		FillDirection = Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, 10),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+	local minimized = false
+	minGlyph.MouseButton1Click:Connect(function()
+		minimized = not minimized
+		content.Visible = not minimized
+		minGlyph.Text = minimized and "+" or "−"
+		minGlyph.TextColor3 = minimized and ACCENT or TEXT_FAINT
+	end)
+	minGlyph.MouseEnter:Connect(function()
+		minGlyph.TextColor3 = TEXT
+	end)
+	minGlyph.MouseLeave:Connect(function()
+		minGlyph.TextColor3 = minimized and ACCENT or TEXT_FAINT
+	end)
+	return content
 end
 
 local rowOrder = 0
