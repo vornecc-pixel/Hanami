@@ -24,7 +24,8 @@ READOUT (top-left panel)
   shots fired · markers received · silent estimate · last shot stats.
 
 KEYS (when no text box is focused)
-  F1  toggle this panel        F5  cycle lead (0 / .5 / 1 / 1.5)
+  F1  toggle this panel        F2  settings window (tweak everything / UNLOAD)
+  F5  cycle lead (0 / .5 / 1 / 1.5)
   F6  toggle silent aim        F8  cycle claim mode (flight / instant / fixed 0.15)
   F7  flat-fire g=0 <-> auto   F9  toggle Range override (forces tool Range=100000)
   F10 toggle bow bend path     F11 toggle Bullet Manipulation (CanQuery wall penetration + fire-frame cam snap)
@@ -957,6 +958,7 @@ end
 -- keys
 ----------------------------------------------------------------------
 local LEADS = { [0] = 0.5, [0.5] = 1.0, [1] = 1.5, [1.5] = 0 }
+local settingsFrame = nil -- set by the settings UI block (F2 toggle target)
 local function cycleLead() local cur = tonumber(SA.lead) or 0 SA.lead = LEADS[cur] or 1 end
 local CLAIM_MODES = { ["flight"] = "instant", ["instant"] = "fixed", ["fixed"] = "flight" }
 local function cycleClaim() SA.claim = CLAIM_MODES[SA.claim] or "flight" end
@@ -964,6 +966,7 @@ local function cycleClaim() SA.claim = CLAIM_MODES[SA.claim] or "flight" end
 local function onKey(input, _gps)
 	local kc = input.KeyCode
 	if kc == Enum.KeyCode.F1 then SA.hud = not SA.hud
+	elseif kc == Enum.KeyCode.F2 then if settingsFrame then settingsFrame.Visible = not settingsFrame.Visible end
 	elseif kc == Enum.KeyCode.F5 then cycleLead()
 	elseif kc == Enum.KeyCode.F6 then SA.enabled = not SA.enabled log("SA %s", SA.enabled and "ON" or "OFF")
 	elseif kc == Enum.KeyCode.F7 then SA.flatFire = not SA.flatFire log("gravity %s", SA.flatFire and "FLAT (g=0)" or "AUTO (tool)")
@@ -1010,7 +1013,7 @@ pcall(installHook)
 pcall(installBow)
 pcall(installFlightCapture)
 refreshRemotes()
-log("loaded — guns redirect Fire a[2], claim after flight. F1 panel, F6 SA, F7 flat g, F8 claim mode, F9 range, F10 bow, F11 manip, F12 peek, F5 lead.")
+log("loaded — guns redirect Fire a[2], claim after flight. F2 settings, F6 SA, F7 flat g, F8 claim mode, F9 range, F10 bow, F11 manip, F12 peek, F5 lead.")
 log("mode=%s  bone=%s  fov=%d  disable Hanami SA to avoid double redirect!", SA.mode, SA.bone, SA.fov)
 
 ----------------------------------------------------------------------
@@ -1062,6 +1065,348 @@ SA.unload = function()
 	if gui then pcall(function() gui:Destroy() end) end
 	log("unloaded. shots=%d markers=%d silent~=%d", SA.shots, SA.markers, math.max(0, SA.shots - SA.markers))
 	_G.SATest = nil
+end
+
+----------------------------------------------------------------------
+-- settings UI (F2) — draggable window, everything the console can do,
+-- plus RESET COUNTERS and a full UNLOAD EVERYTHING button. Lives in the
+-- same ScreenGui, so SA.unload() destroys it with the rest.
+----------------------------------------------------------------------
+local uiRefreshers = {}
+
+;(function()
+	if not gui then
+		log("settings UI unavailable (ScreenGui missing) — panel/keys still work")
+		return
+	end
+
+	local C_BG      = Color3.fromRGB(14, 14, 18)
+	local C_TITLE   = Color3.fromRGB(20, 20, 26)
+	local C_ROW     = Color3.fromRGB(23, 23, 30)
+	local C_BTN     = Color3.fromRGB(70, 70, 82)
+	local C_ACCENT  = Color3.fromRGB(90, 220, 140)
+	local C_DANGER  = Color3.fromRGB(224, 84, 79)
+	local C_TEXT    = Color3.fromRGB(230, 230, 230)
+	local C_DIM     = Color3.fromRGB(150, 150, 160)
+
+	local frame = Instance.new("Frame")
+	frame.Name = "SATestSettings"
+	frame.Size = UDim2.fromOffset(330, 480)
+	frame.Position = UDim2.fromOffset(24, 285)
+	frame.BackgroundColor3 = C_BG
+	frame.BackgroundTransparency = 0.06
+	frame.BorderSizePixel = 0
+	frame.Visible = true
+	local fCorner = Instance.new("UICorner") fCorner.CornerRadius = UDim.new(0, 8) fCorner.Parent = frame
+
+	-- title bar (drag handle) + close button
+	local title = Instance.new("Frame")
+	title.Name = "Title"
+	title.Size = UDim2.new(1, 0, 0, 34)
+	title.BackgroundColor3 = C_TITLE
+	title.BorderSizePixel = 0
+	title.Active = true
+	local tCorner = Instance.new("UICorner") tCorner.CornerRadius = UDim.new(0, 8) tCorner.Parent = title
+	title.Parent = frame
+
+	local titleTxt = Instance.new("TextLabel")
+	titleTxt.BackgroundTransparency = 1
+	titleTxt.Size = UDim2.new(1, -70, 1, 0)
+	titleTxt.Position = UDim2.fromOffset(12, 0)
+	titleTxt.Font = Enum.Font.Code
+	titleTxt.TextSize = 14
+	titleTxt.TextColor3 = C_ACCENT
+	titleTxt.TextXAlignment = Enum.TextXAlignment.Left
+	titleTxt.Text = "SATest // SILENT AIM"
+	titleTxt.Parent = title
+
+	local xBtn = Instance.new("TextButton")
+	xBtn.Size = UDim2.fromOffset(26, 26)
+	xBtn.Position = UDim2.new(1, -32, 0.5, -13)
+	xBtn.BackgroundColor3 = C_BTN
+	xBtn.TextColor3 = C_TEXT
+	xBtn.Font = Enum.Font.Code
+	xBtn.TextSize = 14
+	xBtn.Text = "x"
+	local xCorner = Instance.new("UICorner") xCorner.CornerRadius = UDim.new(0, 5) xCorner.Parent = xBtn
+	xBtn.Parent = title
+	xBtn.MouseButton1Click:Connect(function() frame.Visible = false end)
+
+	-- scroll body
+	local body = Instance.new("ScrollingFrame")
+	body.Name = "Body"
+	body.Size = UDim2.new(1, -12, 1, -44)
+	body.Position = UDim2.fromOffset(6, 40)
+	body.BackgroundTransparency = 1
+	body.BorderSizePixel = 0
+	body.ScrollBarThickness = 5
+	body.ScrollBarImageColor3 = C_ACCENT
+	body.CanvasSize = UDim2.fromOffset(0, 0)
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.Padding = UDim.new(0, 4)
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	listLayout.Parent = body
+	local bodyPad = Instance.new("UIPadding")
+	bodyPad.PaddingLeft = UDim.new(0, 2)
+	bodyPad.PaddingRight = UDim.new(0, 2)
+	bodyPad.PaddingTop = UDim.new(0, 2)
+	bodyPad.Parent = body
+	body.Parent = frame
+
+	local order = 0
+	local function nextOrder() order = order + 1 return order end
+	local function addRefresh(fn) uiRefreshers[#uiRefreshers + 1] = fn end
+
+	local function mkSection(text)
+		local s = Instance.new("TextLabel")
+		s.Size = UDim2.new(1, 0, 0, 20)
+		s.BackgroundTransparency = 1
+		s.Font = Enum.Font.Code
+		s.TextSize = 11
+		s.TextColor3 = C_DIM
+		s.TextXAlignment = Enum.TextXAlignment.Left
+		s.Text = text
+		s.LayoutOrder = nextOrder()
+		s.Parent = body
+	end
+
+	local function mkBaseRow(text)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 28)
+		row.BackgroundColor3 = C_ROW
+		row.BorderSizePixel = 0
+		local corner = Instance.new("UICorner") corner.CornerRadius = UDim.new(0, 5) corner.Parent = row
+		local lab = Instance.new("TextLabel")
+		lab.BackgroundTransparency = 1
+		lab.Size = UDim2.new(0.52, -8, 1, 0)
+		lab.Position = UDim2.fromOffset(8, 0)
+		lab.Font = Enum.Font.Code
+		lab.TextSize = 12
+		lab.TextColor3 = C_TEXT
+		lab.TextXAlignment = Enum.TextXAlignment.Left
+		lab.Text = text
+		lab.Parent = row
+		row.LayoutOrder = nextOrder()
+		row.Parent = body
+		return row
+	end
+
+	local function mkToggleRow(text, get, set)
+		local row = mkBaseRow(text)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.fromOffset(64, 20)
+		btn.Position = UDim2.new(1, -74, 0.5, -10)
+		btn.Font = Enum.Font.Code
+		btn.TextSize = 12
+		btn.TextColor3 = C_TEXT
+		local corner = Instance.new("UICorner") corner.CornerRadius = UDim.new(0, 4) corner.Parent = btn
+		btn.Parent = row
+		local function refresh()
+			local on = get() and true or false
+			btn.Text = on and "ON" or "off"
+			btn.BackgroundColor3 = on and C_ACCENT or C_BTN
+			btn.TextColor3 = on and Color3.fromRGB(14, 14, 18) or C_TEXT
+		end
+		btn.MouseButton1Click:Connect(function() set(not get()) refresh() end)
+		addRefresh(refresh)
+		refresh()
+	end
+
+	local function mkStepRow(text, get, set, step, minV, maxV, fmt)
+		local row = mkBaseRow(text)
+		local fmtStr = fmt or "%.2f"
+		local minus = Instance.new("TextButton")
+		minus.Size = UDim2.fromOffset(24, 20)
+		minus.Position = UDim2.new(1, -124, 0.5, -10)
+		minus.BackgroundColor3 = C_BTN
+		minus.TextColor3 = C_TEXT
+		minus.Font = Enum.Font.Code
+		minus.TextSize = 13
+		minus.Text = "-"
+		local mCorner = Instance.new("UICorner") mCorner.CornerRadius = UDim.new(0, 4) mCorner.Parent = minus
+		minus.Parent = row
+		local val = Instance.new("TextLabel")
+		val.Size = UDim2.fromOffset(52, 20)
+		val.Position = UDim2.new(1, -96, 0.5, -10)
+		val.BackgroundTransparency = 1
+		val.Font = Enum.Font.Code
+		val.TextSize = 12
+		val.TextColor3 = C_ACCENT
+		val.Text = ""
+		val.Parent = row
+		local plus = Instance.new("TextButton")
+		plus.Size = UDim2.fromOffset(24, 20)
+		plus.Position = UDim2.new(1, -40, 0.5, -10)
+		plus.BackgroundColor3 = C_BTN
+		plus.TextColor3 = C_TEXT
+		plus.Font = Enum.Font.Code
+		plus.TextSize = 13
+		plus.Text = "+"
+		local pCorner = Instance.new("UICorner") pCorner.CornerRadius = UDim.new(0, 4) pCorner.Parent = plus
+		plus.Parent = row
+		local function refresh()
+			val.Text = string.format(fmtStr, tonumber(get()) or 0)
+		end
+		local function apply(dir)
+			local cur = tonumber(get()) or 0
+			local nv = cur + dir * step
+			if nv < minV then nv = minV end
+			if nv > maxV then nv = maxV end
+			set(nv)
+			refresh()
+		end
+		minus.MouseButton1Click:Connect(function() apply(-1) end)
+		plus.MouseButton1Click:Connect(function() apply(1) end)
+		addRefresh(refresh)
+		refresh()
+	end
+
+	local function mkCycleRow(text, get, set, options)
+		local row = mkBaseRow(text)
+		local prev = Instance.new("TextButton")
+		prev.Size = UDim2.fromOffset(24, 20)
+		prev.Position = UDim2.new(1, -118, 0.5, -10)
+		prev.BackgroundColor3 = C_BTN
+		prev.TextColor3 = C_TEXT
+		prev.Font = Enum.Font.Code
+		prev.TextSize = 13
+		prev.Text = "<"
+		local prCorner = Instance.new("UICorner") prCorner.CornerRadius = UDim.new(0, 4) prCorner.Parent = prev
+		prev.Parent = row
+		local val = Instance.new("TextLabel")
+		val.Size = UDim2.fromOffset(70, 20)
+		val.Position = UDim2.new(1, -90, 0.5, -10)
+		val.BackgroundTransparency = 1
+		val.Font = Enum.Font.Code
+		val.TextSize = 11
+		val.TextColor3 = C_ACCENT
+		val.Text = ""
+		val.Parent = row
+		local nxt = Instance.new("TextButton")
+		nxt.Size = UDim2.fromOffset(24, 20)
+		nxt.Position = UDim2.new(1, -40, 0.5, -10)
+		nxt.BackgroundColor3 = C_BTN
+		nxt.TextColor3 = C_TEXT
+		nxt.Font = Enum.Font.Code
+		nxt.TextSize = 13
+		nxt.Text = ">"
+		local nxCorner = Instance.new("UICorner") nxCorner.CornerRadius = UDim.new(0, 4) nxCorner.Parent = nxt
+		nxt.Parent = row
+		local function currentIndex()
+			local cur = tostring(get())
+			for i, o in ipairs(options) do if tostring(o) == cur then return i end end
+			return 1
+		end
+		local function refresh() val.Text = tostring(get()) end
+		local function cycle(dir)
+			local i = currentIndex()
+			local n = #options
+			local ni = ((i - 1 + dir) % n) + 1
+			set(options[ni])
+			refresh()
+		end
+		prev.MouseButton1Click:Connect(function() cycle(-1) end)
+		nxt.MouseButton1Click:Connect(function() cycle(1) end)
+		addRefresh(refresh)
+		refresh()
+	end
+
+	local function mkWideButton(text, bg, fg, onClick)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, 0, 0, 30)
+		btn.BackgroundColor3 = bg
+		btn.TextColor3 = fg
+		btn.Font = Enum.Font.Code
+		btn.TextSize = 13
+		btn.Text = text
+		btn.BorderSizePixel = 0
+		local corner = Instance.new("UICorner") corner.CornerRadius = UDim.new(0, 5) corner.Parent = btn
+		btn.LayoutOrder = nextOrder()
+		btn.Parent = body
+		btn.MouseButton1Click:Connect(onClick)
+	end
+
+	-- ── sections ─────────────────────────────────────────────────────────
+	mkSection("SILENT AIM")
+	mkToggleRow("Enabled", function() return SA.enabled end, function(v) SA.enabled = v end)
+	mkCycleRow("Mode", function() return SA.mode end, function(v) SA.mode = v end, { "snap", "vault" })
+	mkCycleRow("Aim bone", function() return SA.bone end, function(v) SA.bone = v end, { "Head", "HumanoidRootPart", "UpperTorso" })
+	mkStepRow("FOV radius (px)", function() return SA.fov end, function(v) SA.fov = v end, 10, 10, 500, "%d")
+	mkStepRow("Max dist (0=inf)", function() return SA.maxDist end, function(v) SA.maxDist = v end, 50, 0, 3000, "%d")
+	mkToggleRow("Team check", function() return SA.teamCheck end, function(v) SA.teamCheck = v end)
+	mkToggleRow("Target NPCs", function() return SA.npc end, function(v) SA.npc = v end)
+	mkToggleRow("Visible only (LOS)", function() return SA.visibleOnly end, function(v) SA.visibleOnly = v end)
+	mkToggleRow("HUD panel (F1)", function() return SA.hud end, function(v) SA.hud = v end)
+	mkSection("BALLISTICS")
+	mkStepRow("Lead (x)", function() return SA.lead end, function(v) SA.lead = v end, 0.25, 0, 2, "%.2f")
+	mkToggleRow("Flat-fire (g=0)", function() return SA.flatFire end, function(v) SA.flatFire = v end)
+	mkCycleRow("Claim timing", function() return SA.claim end, function(v) SA.claim = v end, { "flight", "instant", "fixed" })
+	mkToggleRow("Range override", function() return SA.rangeOverride end, function(v) SA.rangeOverride = v if not v then restoreRanges(nil) end end)
+	mkSection("BULLET MANIPULATION")
+	mkToggleRow("Enabled", function() return SA.manipulation end, function(v) SA.manipulation = v if not v then manipRestore() end end)
+	mkStepRow("Engage dist (m)", function() return SA.manipDist end, function(v) SA.manipDist = v end, 5, 5, 100, "%d")
+	mkStepRow("Max parts", function() return SA.manipMaxParts end, function(v) SA.manipMaxParts = v end, 1, 1, 10, "%d")
+	mkSection("GUN PEEK")
+	mkToggleRow("Enabled", function() return SA.peek end, function(v) SA.peek = v if not v then gunPeekStop() end end)
+	mkStepRow("Sidestep (m)", function() return SA.peekOffset end, function(v) SA.peekOffset = v end, 1, 2, 20, "%d")
+	mkSection("BOW")
+	mkToggleRow("Bow bend path", function() return SA.bow end, function(v) SA.bow = v end)
+	mkToggleRow("Bow instant hit", function() return SA.bowInstant end, function(v) SA.bowInstant = v end)
+	mkSection("ACTIONS")
+	mkWideButton("RESET TEST COUNTERS", C_BTN, C_TEXT, function()
+		SA.shots, SA.markers, SA.suppressed, SA.manipRuns, SA.peeks, SA.claimsScheduled, SA.claimsFailed = 0, 0, 0, 0, 0, 0, 0
+		log("test counters reset")
+	end)
+	mkWideButton("UNLOAD EVERYTHING", C_DANGER, Color3.fromRGB(255, 236, 236), function()
+		SA.unload()
+	end)
+
+	-- auto-size the scroll canvas
+	local function syncCanvas()
+		pcall(function()
+			body.CanvasSize = UDim2.fromOffset(0, listLayout.AbsoluteContentSize.Y + 8)
+		end)
+	end
+	pcall(function()
+		listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvas)
+	end)
+	syncCanvas()
+
+	-- drag by the title bar
+	local dragging = false
+	local dragStartMouse, dragStartPos
+	pcall(function()
+		title.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				dragging = true
+				dragStartMouse = input.Position
+				dragStartPos = frame.Position
+			end
+		end)
+		UserInputService.InputChanged:Connect(function(input)
+			if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+				local d = input.Position - dragStartMouse
+				frame.Position = UDim2.fromOffset(dragStartPos.X.Offset + d.X, dragStartPos.Y.Offset + d.Y)
+			end
+		end)
+		UserInputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+		end)
+	end)
+
+	frame.Parent = gui
+	settingsFrame = frame
+end)()
+
+-- refresh the readouts roughly at HUD rate while the UI is alive
+do
+	local acc = 0
+	conns.uiRefresh = RunService.Heartbeat:Connect(function(dt)
+		acc = acc + (dt or 0.016)
+		if acc < 0.25 then return end
+		acc = 0
+		for _, fn in ipairs(uiRefreshers) do pcall(fn) end
+	end)
 end
 
 _G.SATest = SA
