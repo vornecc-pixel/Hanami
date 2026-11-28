@@ -9349,6 +9349,30 @@ end)()
 	local _saTarget = nil
 	local saRedirectAt = 0
 
+	-- claim scheduler: Heartbeat-drained queue. task.delay callbacks silently
+	-- never fire on this executor, which killed every claim (markers: 0).
+	-- Claims are flight-timed and dropped on unload / SA off.
+	local pendingClaims = {}
+	local function queueClaim(delaySec, fn)
+		pendingClaims[#pendingClaims + 1] = { at = os.clock() + math.max(0, tonumber(delaySec) or 0), fn = fn }
+	end
+	local function drainClaims()
+		if #pendingClaims == 0 then return end
+		if not saActive then
+			if type(table.clear) == "function" then table.clear(pendingClaims) else pendingClaims = {} end
+			return
+		end
+		local now = os.clock()
+		for i = #pendingClaims, 1, -1 do
+			if now >= pendingClaims[i].at then
+				local fn = pendingClaims[i].fn
+				table.remove(pendingClaims, i)
+				pcall(fn)
+			end
+		end
+	end
+	trackConnection(RunService.Heartbeat:Connect(drainClaims))
+
 	local function refreshRemotes()
 		if remotesResolved then return true end
 		if not RS then return false end
@@ -9683,6 +9707,29 @@ end)()
 		return (ok and m and Vector2.new(m.X or 0, m.Y or 0)) or Vector2.new(0, 0)
 	end
 
+	-- equipped gun snapshot for the HUD readout: name + Range attribute only.
+	-- Read at runtime from live attributes — never hardcoded. Bow-like tools
+	-- (same predicate as the arc overlay) are not guns. Double Barrel Shotgun
+	-- and Boomhandle carry no attributes: range comes back nil ("NO RANGE
+	-- DATA") so the HUD never invents a limit that doesn't exist.
+	local function equippedGunStats()
+		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		if not tool then return nil end
+		if tool:GetAttribute("BowStyle") ~= nil or tool:FindFirstChild("BowClient") ~= nil
+			or tool:GetAttribute("NockTime") ~= nil
+			or tool.Name == "Hunting Bow" or tool.Name == "Compound Bow"
+			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe" then
+			return nil
+		end
+		local range = tonumber(tool:GetAttribute("Range"))
+		local speed = tonumber(tool:GetAttribute("BulletSpeed"))
+		if tool:GetAttribute("GunId") == nil and range == nil and speed == nil then
+			-- no gun data at all: unknown tool — don't claim it's a gun
+			return nil
+		end
+		return { name = tool.Name, range = range, tool = tool }
+	end
+
 	local function getTarget()
 		local ws = workspace
 		if not ws then return nil end
@@ -9759,6 +9806,41 @@ end)()
 	})
 	new("UICorner", { Parent = fovRing, CornerRadius = UDim.new(1, 0) })
 	new("UIStroke", { Parent = fovRing, Color = Color3.fromRGB(255, 255, 255), Thickness = 1.25, Transparency = 0.3 })
+	-- gun range readout: HUD panel under the FOV ring — OUTLINE border frame,
+	-- inner #121212, left accent bar, status dot and bold glyph text, exactly
+	-- like the watermark panel. Always visible while SA is on and a gun with
+	-- range data is equipped.
+	local gunHud = new("Frame", {
+		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.fromOffset(214, 20),
+		BackgroundColor3 = OUTLINE, BorderSizePixel = 0,
+		Visible = false, ZIndex = hudLayer0,
+	})
+	new("Frame", {
+		Parent = gunHud, Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BackgroundColor3 = Color3.fromRGB(18, 18, 18),
+		BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	local gunHudBar = new("Frame", {
+		Parent = gunHud, Size = UDim2.fromOffset(3, 20),
+		BackgroundColor3 = ACCENT, BorderSizePixel = 0, ZIndex = hudLayer0 + 1,
+	})
+	reg(gunHudBar, "accent")
+	local gunHudDot = new("Frame", {
+		Parent = gunHud, Position = UDim2.fromOffset(11, 6),
+		Size = UDim2.fromOffset(8, 8), BorderSizePixel = 0,
+		BackgroundColor3 = TEXT_DIM, ZIndex = hudLayer0 + 1,
+	})
+	new("UICorner", { Parent = gunHudDot, CornerRadius = UDim.new(1, 0) })
+	local gunHudText = new("TextLabel", {
+		Parent = gunHud, Position = UDim2.fromOffset(25, 0),
+		Size = UDim2.new(1, -32, 1, 0), BackgroundTransparency = 1,
+		Text = "", TextColor3 = TEXT_DIM,
+		FontFace = pfont(Enum.FontWeight.Bold), TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = hudLayer0 + 1,
+	})
 	local snapLineF = new("Frame", {
 		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0.5),
 		Size = UDim2.fromOffset(0, 2),
@@ -9871,6 +9953,7 @@ end)()
 		Hanami._saModeReset = function()
 			_saTarget = nil
 			fovRing.Visible = false
+			gunHud.Visible = false
 			hideLineOverlays()
 			arcHide()
 		end
@@ -9974,6 +10057,7 @@ end)()
 				fovRing.Visible = false
 				hideLineOverlays()
 				arcHide()
+				gunHud.Visible = false
 				_saTarget = nil
 				return
 			end
@@ -10032,6 +10116,39 @@ end)()
 			else
 				hideLineOverlays()
 			end
+			-- gun range readout (HUD panel): always shown under the FOV ring
+			-- while SA is on and a gun with data is equipped — IN/OUT RANGE from
+			-- the gun's Range attribute vs the locked head's distance
+			pcall(function()
+				local g = equippedGunStats()
+				local cam2 = workspace and workspace.CurrentCamera
+				if not (g and cam2) then
+					gunHud.Visible = false
+					return
+				end
+				local tgtR = _saTarget
+				local text, dotCol, txtCol
+				if g.range == nil then
+					text = string.format("%s   ·   NO RANGE DATA", g.name)
+					dotCol, txtCol = TEXT_DIM, TEXT_DIM
+				elseif tgtR and tgtR.part and tgtR.part.Parent then
+					local headPart = (tgtR.model and tgtR.model:FindFirstChild("Head")) or tgtR.part
+					local d = (cam2.CFrame.Position - headPart.Position).Magnitude
+					local inRange = d <= g.range
+					local word = inRange and "IN RANGE" or "OUT OF RANGE"
+					local col = inRange and Color3.fromRGB(96, 255, 96) or Color3.fromRGB(255, 74, 74)
+					text = string.format("%s   ·   %s   ·   %dm / %dm", word, g.name, math.floor(d), math.floor(g.range))
+					dotCol, txtCol = col, col
+				else
+					text = string.format("%s   ·   LIMIT %dm", g.name, math.floor(g.range))
+					dotCol, txtCol = ACCENT, TEXT
+				end
+				gunHudText.Text = text
+				gunHudText.TextColor3 = txtCol
+				gunHudDot.BackgroundColor3 = dotCol
+				gunHud.Position = UDim2.fromOffset(centerPt.X, centerPt.Y + fov + 12)
+				gunHud.Visible = true
+			end)
 			pcall(drawArc)
 		end))
 	end
@@ -10207,9 +10324,10 @@ pcall(installBowHeldView)
 							local travel = (aimPoint - a[1]).Magnitude / math.max(speed, 1)
 							if claimId ~= nil then
 								-- a real bullet takes time to arrive; claiming on the same
-								-- frame is rejected past ~600m. Delay by travel time.
+								-- frame is rejected past ~600m. Claim after flight time
+								-- via the Heartbeat-drained queue (task.delay never fires)
 								local claim, part, point = claimId, aimPart, aimPoint
-								task.delay(travel, function()
+								queueClaim(travel, function()
 									firingOwn = true
 									pcall(function()
 										HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
