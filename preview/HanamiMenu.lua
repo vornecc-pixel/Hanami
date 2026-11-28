@@ -544,6 +544,25 @@ local DEFAULTS = {
 	esp_range = 5000,        -- m
 	arrow_size = 18,         -- px
 	arrow_text_size = 9,     -- px
+	esp_enabled = true,         -- master: gates the whole ESP render + the preview overlays
+	esp_filled_box = false,     -- independent translucent wash inside the box frame
+	esp_filled_color = "#2F2F38",
+	esp_filled_transparency = 70,   -- %
+	esp_health_high = "#76C678",  -- health bar, full HP end
+	esp_health_low = "#EC4A40",   -- health bar, empty HP end
+	esp_health_text = true,     -- % text beside the bar
+	esp_display_names = true,   -- DisplayName; off = raw username
+	esp_name_color = "",        -- "" = follow visible/occluded
+	esp_distance_color = "",    -- "" = follow visible/occluded
+	esp_weapon = false,         -- held tool/item label under the box
+	esp_weapon_color = "",      -- "" = follow visible/occluded
+	esp_tracer_origin = "Bottom", -- Bottom | Center | Top
+	esp_viewangle_size = 12,    -- view-angle line length, studs
+	esp_viewangle_color = "",   -- "" = accent
+	esp_chams_color = "",       -- "" = follow visible/occluded
+	esp_chams_outline_color = "", -- "" = same as chams fill
+	esp_chams_fill_transparency = 50,
+	esp_chams_outline_transparency = 0,
 	-- World Visuals
 	fv_fullbright = false,
 	fv_nofog = false,
@@ -2975,7 +2994,7 @@ for i = 1, ESP_POOL do
 		BackgroundColor3 = Color3.fromRGB(30, 32, 36),
 		BackgroundTransparency = 0.25, BorderSizePixel = 0, ZIndex = hudLayer0,
 	})
-	new("UIGradient", {
+	local hpGrad = new("UIGradient", {
 		Parent = hpBg, Rotation = 90,
 		Color = ColorSequence.new({
 			ColorSequenceKeypoint.new(0, Color3.fromRGB(118, 198, 120)),
@@ -2998,7 +3017,17 @@ for i = 1, ESP_POOL do
 		TextStrokeTransparency = 0.45, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
 		TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
 	})
-	espCells[i] = { box = box, stroke = stroke, corners = corners, name = nm, dist = ds, hpBg = hpBg, hpFill = hpFill, hpText = hpText, lock = lockTag }
+	local weap = new("TextLabel", {
+		Parent = box, BackgroundTransparency = 1,
+		Position = UDim2.new(0.5, 0, 1, 13), AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.new(1, 90, 0, 11),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 9,
+		TextColor3 = TEXT_DIM,
+		TextStrokeTransparency = 0.5, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd,
+		Visible = false, ZIndex = hudLayer0,
+	})
+	espCells[i] = { box = box, stroke = stroke, corners = corners, name = nm, dist = ds, hpBg = hpBg, hpFill = hpFill, hpText = hpText, hpGrad = hpGrad, weap = weap, lock = lockTag }
 end
 local lineCells = {}
 for i = 1, LINE_POOL do
@@ -3067,6 +3096,26 @@ local function featureColor(flagKey, visible)
 		return HanamiColor.parse(key, visible and VIS_COLORS.GREEN or OCC_COLORS.RED)
 	end)
 	return (ok and c) or visColor(visible)
+end
+
+-- health bar gradient, lerped from the two end colours; cached by their hex keys
+local hpSeqCache = {}
+local function hpSequence()
+	local hiKey = tostring(Flags.esp_health_high or "")
+	local loKey = tostring(Flags.esp_health_low or "")
+	local key = hiKey .. "|" .. loKey
+	local seq = hpSeqCache[key]
+	if not seq then
+		local hi = HanamiColor.parse(hiKey, VIS_COLORS.GREEN)
+		local lo = HanamiColor.parse(loKey, OCC_COLORS.RED)
+		seq = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, hi),
+			ColorSequenceKeypoint.new(0.5, hi:Lerp(lo, 0.5)),
+			ColorSequenceKeypoint.new(1, lo),
+		})
+		hpSeqCache[key] = seq
+	end
+	return seq
 end
 local function losVisible(c, pos)
 	local cam = workspace.CurrentCamera
@@ -3137,8 +3186,8 @@ local function renderESP()
 		end
 	end
 
-	local anyEsp = Flags.esp_boxes or Flags.esp_chams or Flags.esp_skeleton
-		or Flags.esp_view_angle or Flags.esp_offscreen_arrows or Flags.esp_tracers
+	local anyEsp = Flags.esp_enabled and (Flags.esp_boxes or Flags.esp_chams or Flags.esp_skeleton
+		or Flags.esp_view_angle or Flags.esp_offscreen_arrows or Flags.esp_tracers)
 
 	if not anyEsp then
 		clearChams()
@@ -3174,6 +3223,13 @@ local function renderESP()
 		local skelOn = Flags.esp_skeleton
 		local angleOn = Flags.esp_view_angle
 		local arrowsOn = Flags.esp_offscreen_arrows
+		local hpTextOn = Flags.esp_health_text and true or false
+		local filledBoxOn = Flags.esp_filled_box and true or false
+		local tracerOrigin = tostring(Flags.esp_tracer_origin or "Bottom")
+		local tracerStartY = (tracerOrigin == "Center" and vp.Y * 0.5) or (tracerOrigin == "Top" and 0) or vp.Y
+		local angleLen = clamp(tonumber(Flags.esp_viewangle_size) or 12, 1, 30)
+		local vaKey = tostring(Flags.esp_viewangle_color or "")
+		local vaCol = vaKey ~= "" and HanamiColor.parse(vaKey, ACCENT) or ACCENT
 
 		for _, p in ipairs(Players:GetPlayers()) do
 			if p ~= LocalPlayer then
@@ -3206,13 +3262,23 @@ local function renderESP()
 					local tracerCol = featureColor("esp_tracer_color", visible)
 					local skelCol = featureColor("esp_skeleton_color", visible)
 					local arrowCol = featureColor("esp_arrow_color", visible)
+					local nameCol = featureColor("esp_name_color", visible)
+					local distCol = featureColor("esp_distance_color", visible)
+					local weapCol = featureColor("esp_weapon_color", visible)
+					local dispName = (Flags.esp_display_names ~= false) and p.DisplayName or p.Name
 
 						if chamsOn and head then
 							local ch = chamFor(c)
-							if ch.FillColor ~= col then
-								ch.FillColor = col
-								ch.OutlineColor = col
-							end
+							local chFillKey = tostring(Flags.esp_chams_color or "")
+							local chFill = chFillKey ~= "" and HanamiColor.parse(chFillKey, col) or col
+							local chOutKey = tostring(Flags.esp_chams_outline_color or "")
+							local chOut = chOutKey ~= "" and HanamiColor.parse(chOutKey, chFill) or chFill
+							local chFillT = clamp((tonumber(Flags.esp_chams_fill_transparency) or 50) / 100, 0, 1)
+							local chOutT = clamp((tonumber(Flags.esp_chams_outline_transparency) or 0) / 100, 0, 1)
+							if ch.FillColor ~= chFill then ch.FillColor = chFill end
+							if ch.OutlineColor ~= chOut then ch.OutlineColor = chOut end
+							if ch.FillTransparency ~= chFillT then ch.FillTransparency = chFillT end
+							if ch.OutlineTransparency ~= chOutT then ch.OutlineTransparency = chOutT end
 							local depth = chamsOccluded and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
 							if ch.DepthMode ~= depth then ch.DepthMode = depth end
 						end
@@ -3264,10 +3330,16 @@ local function renderESP()
 									if cell.lc ~= boxCol then
 										cell.lc = boxCol
 										cell.stroke.Color = boxCol
-										cell.name.TextColor3 = boxCol
-										cell.dist.TextColor3 = boxCol
 										cell.hpBg.BackgroundColor3 = Color3.fromRGB(30, 32, 36)
 										for _, f in ipairs(cell.corners) do f.BackgroundColor3 = boxCol end
+									end
+									if cell.lnamecol ~= nameCol then
+										cell.lnamecol = nameCol
+										cell.name.TextColor3 = nameCol
+									end
+									if cell.ldistcol ~= distCol then
+										cell.ldistcol = distCol
+										cell.dist.TextColor3 = distCol
 									end
 									if cell.lt ~= thick then cell.lt = thick; cell.stroke.Thickness = thick end
 									if cell.ltr ~= trans then cell.ltr = trans; cell.stroke.Transparency = trans end
@@ -3277,24 +3349,28 @@ local function renderESP()
 										for _, f in ipairs(cell.corners) do f.Visible = cornered end
 									end
 
-									-- FILLED = translucent colour wash behind the figures
-									if cell.lfill ~= filled then
-										cell.lfill = filled
-										if filled then
-											cell.box.BackgroundColor3 = boxCol
-											cell.box.BackgroundTransparency = 0.78
+									-- FILLED = translucent wash behind the figures.
+									-- esp_filled_box (own colour/transparency) layers on any Box type;
+									-- box_type == "Filled" alone keeps the legacy boxCol @ 0.78 look.
+									local wantFill = filled or filledBoxOn
+									local washCol = boxCol
+									if filledBoxOn then
+										washCol = HanamiColor.parse(tostring(Flags.esp_filled_color or ""), Color3.fromRGB(47, 47, 56))
+									end
+									local washAlpha = filledBoxOn and clamp((tonumber(Flags.esp_filled_transparency) or 70) / 100, 0, 1) or 0.78
+									if cell.lfill ~= wantFill or cell.lwash ~= washCol or cell.lwashA ~= washAlpha then
+										cell.lfill, cell.lwash, cell.lwashA = wantFill, washCol, washAlpha
+										if wantFill then
+											cell.box.BackgroundColor3 = washCol
+											cell.box.BackgroundTransparency = washAlpha
 										else
 											cell.box.BackgroundTransparency = 1
 										end
 									end
-									if filled and cell.lbg ~= boxCol then
-										cell.lbg = boxCol
-										cell.box.BackgroundColor3 = boxCol
-									end
 
-									if cell.lname ~= p.DisplayName then
-										cell.lname = p.DisplayName
-										cell.name.Text = p.DisplayName
+									if cell.lname ~= dispName then
+										cell.lname = dispName
+										cell.name.Text = dispName
 									end
 									cell.name.Visible = namesOn
 
@@ -3305,6 +3381,17 @@ local function renderESP()
 										cell.dist.Text = dtext
 									end
 									cell.dist.Visible = distOn
+
+									-- held tool/item label under the distance line
+									local weapOn = Flags.esp_weapon and true or false
+									local wtxt = ""
+									if weapOn then
+										local toolIns = c:FindFirstChildOfClass("Tool")
+										wtxt = toolIns and toolIns.Name or ""
+									end
+									if cell.lweap ~= wtxt then cell.lweap = wtxt; cell.weap.Text = wtxt end
+									if cell.lweapcol ~= weapCol then cell.lweapcol = weapCol; cell.weap.TextColor3 = weapCol end
+									cell.weap.Visible = weapOn and wtxt ~= ""
 
 									if cell.lsel ~= selected then
 										cell.lsel = selected
@@ -3318,14 +3405,19 @@ local function renderESP()
 										cell.hpText.Text = pct
 										cell.hpFill.Size = UDim2.fromScale(1, 1 - frac)
 									end
+									local hpSeq = hpSequence()
+									if cell.lhpseq ~= hpSeq then
+										cell.lhpseq = hpSeq
+										cell.hpGrad.Color = hpSeq
+									end
 									cell.hpBg.Visible = hpOn
 									cell.hpFill.Visible = hpOn
-									cell.hpText.Visible = hpOn
+									cell.hpText.Visible = hpOn and hpTextOn
 
 									-- tracer: line from bottom-centre of the screen to this box
 									if tracersOn and usedLine < LINE_POOL then
 										usedLine = usedLine + 1
-										placeLine(lineCells[usedLine], cx, vp.Y, bx, py + ph, tracerCol)
+										placeLine(lineCells[usedLine], cx, tracerStartY, bx, py + ph, tracerCol)
 									end
 								end
 							elseif arrowsOn and usedArrow < ARROW_POOL then
@@ -3379,10 +3471,10 @@ local function renderESP()
 								if angleOn and usedLine < LINE_POOL then
 									local look = root and root.CFrame.LookVector or pivot.LookVector
 									local a = cam:WorldToViewportPoint(losPos)
-									local b = cam:WorldToViewportPoint(losPos + look * 12)
+									local b = cam:WorldToViewportPoint(losPos + look * angleLen)
 									if a.Z > 0 and b.Z > 0 then
 										usedLine = usedLine + 1
-										placeLine(lineCells[usedLine], a.X, a.Y, b.X, b.Y, ACCENT)
+										placeLine(lineCells[usedLine], a.X, a.Y, b.X, b.Y, vaCol)
 									end
 								end
 							end
@@ -3400,7 +3492,9 @@ local function renderESP()
 			cell.lx, cell.ly, cell.lw, cell.lh = nil, nil, nil, nil
 			cell.lc, cell.lt, cell.ltr, cell.lcorner, cell.lsel = nil, nil, nil, nil, nil
 			cell.lname, cell.ldist, cell.lpct = nil, nil, nil
-			cell.lfill, cell.lbg = nil, nil
+			cell.lnamecol, cell.ldistcol, cell.lweap, cell.lweapcol, cell.lhpseq = nil, nil, nil, nil, nil
+			cell.weap.Visible = false
+			cell.lfill, cell.lbg, cell.lwash, cell.lwashA = nil, nil, nil, nil
 		end
 	end
 	for i = usedLine + 1, LINE_POOL do
@@ -5022,6 +5116,25 @@ UI.TIPS = {
 	esp_range = "Maximum ESP distance in meters.",
 	arrow_size = "Off-screen arrow size in pixels.",
 	arrow_text_size = "Off-screen arrow distance label size in pixels.",
+	esp_enabled = "Master switch for the whole player ESP (boxes, health, names, distance, weapon, tracers, view angle, chams, skeleton, arrows). Also toggles the preview overlays in the ESP tab.",
+	esp_filled_box = "Translucent colour wash inside the bounding box — independent from the Box type dropdown (works with Corner and Full too).",
+	esp_filled_color = "Colour of the filled-box wash.",
+	esp_filled_transparency = "Filled-box wash transparency, 0–100%.",
+	esp_health_high = "Health bar colour at full HP.",
+	esp_health_low = "Health bar colour at empty HP. The bar lerps between the two.",
+	esp_health_text = "Show the health percentage text next to the bar.",
+	esp_display_names = "On = show display names. Off = show raw usernames.",
+	esp_name_color = "Name text colour. Empty keeps the visible/occluded pair.",
+	esp_distance_color = "Distance text colour. Empty keeps the visible/occluded pair.",
+	esp_weapon = "Show the held tool/item name under the box.",
+	esp_weapon_color = "Weapon label colour. Empty keeps the visible/occluded pair.",
+	esp_tracer_origin = "Where tracers start: Bottom (screen bottom), Center, or Top.",
+	esp_viewangle_size = "View-angle line length in studs.",
+	esp_viewangle_color = "View-angle line colour. Empty keeps the accent.",
+	esp_chams_color = "Chams fill colour. Empty keeps the visible/occluded pair.",
+	esp_chams_outline_color = "Chams outline colour. Empty matches the chams fill.",
+	esp_chams_fill_transparency = "Chams fill transparency, 0–100%.",
+	esp_chams_outline_transparency = "Chams outline transparency, 0–100%.",
 	fv_fullbright = "Fullbright (client-side): forces max ambient light, noon sun and no shadows. Re-applied every 2s if the game overwrites it.",
 	fv_nofog = "No fog (client-side): pushes fog to the horizon and flattens any Atmosphere effects the game uses. Re-applied every 2s.",
 	fv_timecycle = "Lighting time-of-day profile label. Applied by your own code.",
@@ -6144,14 +6257,27 @@ do
 	local colL, colR = twoColumns(page)
 
 	local s1 = makeSection(colL, "Player ESP")
+	makeToggle(s1, "Enabled", "esp_enabled")
 	makeToggle(s1, "Boxes", "esp_boxes")
 	makeDropdown(s1, "Box type", "esp_box_type", { "Corner", "Full", "Filled" })
+	makeToggle(s1, "Filled box", "esp_filled_box")
+	HanamiColorRow(s1, "Filled color", "esp_filled_color")
+	makeSlider(s1, "Filled transparency", "esp_filled_transparency", 0, 100, 5, "%")
 	makeToggle(s1, "Health bar", "esp_healthbar")
+	makeToggle(s1, "Health text", "esp_health_text")
+	HanamiColorRow(s1, "Health high", "esp_health_high")
+	HanamiColorRow(s1, "Health low", "esp_health_low")
 	makeToggle(s1, "Names", "esp_names")
+	makeToggle(s1, "Display names", "esp_display_names")
+	HanamiColorRow(s1, "Name color", "esp_name_color")
+	makeToggle(s1, "Weapon", "esp_weapon")
+	HanamiColorRow(s1, "Weapon color", "esp_weapon_color")
 
 	local s3 = makeSection(colL, "Overlay")
 	makeToggle(s3, "Skeleton", "esp_skeleton")
 	makeToggle(s3, "View angle", "esp_view_angle")
+	makeSlider(s3, "View angle size", "esp_viewangle_size", 1, 30, 1, " studs")
+	HanamiColorRow(s3, "View angle color", "esp_viewangle_color")
 	makeToggle(s3, "Offscreen arrows", "esp_offscreen_arrows")
 
 	local s6 = makeSection(colL, "Presets")
@@ -6163,9 +6289,9 @@ do
 			LayoutOrder = nextRow(),
 		})
 		local presetDefs = {
-			{ name = "Subtle", values = { esp_boxes = true, esp_box_type = "Corner", esp_healthbar = false, esp_names = true, esp_distance = true, esp_tracers = false, esp_chams = false, esp_chams_occluded = true, esp_skeleton = false, esp_view_angle = false, esp_offscreen_arrows = false, esp_range = 5000 } },
-			{ name = "Loud", values = { esp_boxes = true, esp_box_type = "Full", esp_healthbar = true, esp_names = true, esp_distance = true, esp_tracers = true, esp_chams = true, esp_chams_occluded = true, esp_skeleton = true, esp_view_angle = true, esp_offscreen_arrows = true, esp_range = 6500 } },
-			{ name = "Full", values = { esp_boxes = true, esp_box_type = "Filled", esp_healthbar = true, esp_names = true, esp_distance = true, esp_tracers = true, esp_chams = true, esp_chams_occluded = true, esp_skeleton = true, esp_view_angle = true, esp_offscreen_arrows = true, esp_range = 8000 } },
+			{ name = "Subtle", values = { esp_enabled = true, esp_boxes = true, esp_box_type = "Corner", esp_healthbar = false, esp_names = true, esp_distance = true, esp_tracers = false, esp_chams = false, esp_chams_occluded = true, esp_skeleton = false, esp_view_angle = false, esp_offscreen_arrows = false, esp_range = 5000 } },
+			{ name = "Loud", values = { esp_enabled = true, esp_boxes = true, esp_box_type = "Full", esp_healthbar = true, esp_names = true, esp_distance = true, esp_tracers = true, esp_chams = true, esp_chams_occluded = true, esp_skeleton = true, esp_view_angle = true, esp_offscreen_arrows = true, esp_range = 6500 } },
+			{ name = "Full", values = { esp_enabled = true, esp_boxes = true, esp_box_type = "Filled", esp_healthbar = true, esp_names = true, esp_distance = true, esp_tracers = true, esp_chams = true, esp_chams_occluded = true, esp_skeleton = true, esp_view_angle = true, esp_offscreen_arrows = true, esp_range = 8000 } },
 		}
 		for i, def in ipairs(presetDefs) do
 			local btn = new("TextButton", {
@@ -6198,11 +6324,463 @@ do
 	end
 	makeLabel(s6, "Apply a whole ESP setup in one click. Colors stay as you set them.")
 
+	-- ============ LIVE 3D PREVIEW ============
+	-- ViewportFrame + WorldModel with a rig cloned from the local player's
+	-- user id (anchored HRP, idle animation, slow orbit). The 2D overlay on
+	-- top mirrors EVERY ESP flag every RenderStepped frame — what you see on
+	-- the dummy is exactly what the embedded ESP draws on a real locked
+	-- player. One highlight-free draw path for overlays (plain Frames inside
+	-- the menu GUI), one Highlight inside the WorldModel for chams.
+	local previewSec = makeSection(colR, "Live Preview")
+	do
+		local RunService = game:GetService("RunService")
+		-- re-execution without unload: kill the previous copy first
+		if Hanami._espPreview and type(Hanami._espPreview.cleanup) == "function" then
+			pcall(Hanami._espPreview.cleanup)
+		end
+
+		local PREVIEW_H = 240
+		local row = baseRow(previewSec, PREVIEW_H + 30)
+
+		-- panel: OUTLINE border + inner #121212 (exact watermark construction)
+		local panel = new("Frame", {
+			Parent = row, Size = UDim2.new(1, 0, 1, 0),
+			BackgroundColor3 = OUTLINE, BorderSizePixel = 0,
+		})
+		new("Frame", {
+			Parent = panel, Position = UDim2.fromOffset(1, 1),
+			Size = UDim2.new(1, -2, 1, -2),
+			BackgroundColor3 = Color3.fromRGB(18, 18, 18), BorderSizePixel = 0,
+		})
+
+		-- viewport + world model
+		local viewport = new("ViewportFrame", {
+			Parent = panel,
+			Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 0, PREVIEW_H),
+			BackgroundColor3 = Color3.fromRGB(22, 22, 26), BorderSizePixel = 0,
+			Ambient = Color3.fromRGB(185, 185, 185),
+			LightColor = Color3.fromRGB(255, 255, 255),
+			LightDirection = Vector3.new(-0.6, -1, -0.35),
+			ZIndex = 1,
+		})
+		new("UICorner", { Parent = viewport, CornerRadius = UDim.new(0, 3) })
+		local worldModel = new("WorldModel", { Parent = viewport })
+		local pvCam = Instance.new("Camera")
+		pvCam.Name = "PreviewCamera"
+		pcall(function() pvCam.CameraType = Enum.CameraType.Scriptable end)
+		pvCam.FieldOfView = 40
+		pvCam.Parent = viewport
+		viewport.CurrentCamera = pvCam
+
+		-- overlay: same rect as the viewport, so projected pixel coords map 1:1
+		local overlay = new("Frame", {
+			Parent = panel,
+			Position = viewport.Position, Size = viewport.Size,
+			BackgroundTransparency = 1, BorderSizePixel = 0,
+			ClipsDescendants = false, ZIndex = 3,
+		})
+
+		local function mkLabel(textSize)
+			return new("TextLabel", {
+				Parent = overlay, BackgroundTransparency = 1,
+				AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.new(1, 24, 0, textSize + 3),
+				FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = textSize,
+				TextColor3 = TEXT, TextStrokeTransparency = 0.4,
+				TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+				TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd,
+				Visible = false, ZIndex = 4,
+			})
+		end
+
+		-- bounding box: wash + UIStroke frame; corners are children (scale sizes)
+		-- so both modes share one positioned frame, like the in-game cells
+		local boxFrame = new("Frame", {
+			Parent = overlay, BackgroundTransparency = 1,
+			BorderSizePixel = 0, Visible = false, ZIndex = 3,
+		})
+		local boxStroke = new("UIStroke", {
+			Parent = boxFrame, Color = Color3.fromRGB(118, 198, 120),
+			Thickness = 1.25, Transparency = 0.35,
+		})
+		new("UICorner", { Parent = boxFrame, CornerRadius = UDim.new(0, 1) })
+		local corners = {}
+		for k = 1, 4 do
+			local ax = (k == 2 or k == 4) and 1 or 0
+			local ay = (k == 3 or k == 4) and 1 or 0
+			local hbar = new("Frame", {
+				Parent = boxFrame, AnchorPoint = Vector2.new(ax, ay),
+				Position = UDim2.new(ax, 0, ay, 0),
+				Size = UDim2.new(0.3, 0, 0, 2),
+				BackgroundColor3 = Color3.fromRGB(118, 198, 120),
+				BorderSizePixel = 0, Visible = false, ZIndex = 4,
+			})
+			local vbar = new("Frame", {
+				Parent = boxFrame, AnchorPoint = Vector2.new(ax, ay),
+				Position = UDim2.new(ax, 0, ay, 0),
+				Size = UDim2.new(0, 2, 0.3, 0),
+				BackgroundColor3 = Color3.fromRGB(118, 198, 120),
+				BorderSizePixel = 0, Visible = false, ZIndex = 4,
+			})
+			table.insert(corners, hbar)
+			table.insert(corners, vbar)
+		end
+
+		-- health strip (bg with flag-coloured gradient + dark empty wedge), like in-game
+		local hpBg = new("Frame", {
+			Parent = overlay, BackgroundColor3 = Color3.fromRGB(30, 32, 36),
+			BackgroundTransparency = 0.25, BorderSizePixel = 0,
+			Visible = false, ZIndex = 4,
+		})
+		local hpGrad = new("UIGradient", {
+			Parent = hpBg, Rotation = 90,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(118, 198, 120)),
+				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 200, 60)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(236, 74, 64)),
+			}),
+		})
+		local hpFill = new("Frame", {
+			Parent = hpBg, Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 0.4),
+			BackgroundColor3 = Color3.fromRGB(18, 19, 22), BackgroundTransparency = 0.15,
+			BorderSizePixel = 0, ZIndex = 4,
+		})
+		local hpText = new("TextLabel", {
+			Parent = overlay, BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(1, 0), Size = UDim2.fromOffset(36, 11),
+			FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 9,
+			TextColor3 = TEXT, TextStrokeTransparency = 0.45,
+			TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+			TextXAlignment = Enum.TextXAlignment.Right, Visible = false, ZIndex = 4,
+		})
+
+		local nameLabel = mkLabel(10)
+		local distLabel = mkLabel(9)
+		local weapLabel = mkLabel(9)
+
+		-- tracer + view-angle lines (rotated frames, like the HUD line pool)
+		local tracer = new("Frame", {
+			Parent = overlay, AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = Color3.fromRGB(118, 198, 120),
+			BorderSizePixel = 0, Visible = false, ZIndex = 2,
+		})
+		local vaLine = new("Frame", {
+			Parent = overlay, AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0, Visible = false, ZIndex = 4,
+		})
+
+		local masterOffTag = new("TextLabel", {
+			Parent = overlay, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.new(1, 0, 0, 18),
+			BackgroundTransparency = 1, Text = "ESP — MASTER OFF",
+			TextColor3 = TEXT_FAINT, FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 12, Visible = false, ZIndex = 5,
+		})
+
+		-- footer caption (watermark-style)
+		local footer = new("Frame", {
+			Parent = panel, Position = UDim2.fromOffset(12, PREVIEW_H + 16),
+			Size = UDim2.new(1, -24, 0, 14), BackgroundTransparency = 1,
+		})
+		local footerCaption = new("TextLabel", {
+			Parent = footer, Size = UDim2.new(1, -44, 1, 0), BackgroundTransparency = 1,
+			Text = "LOCALPLAYER  ·  SIM HP --%  ·  128m",
+			TextColor3 = TEXT_FAINT, FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Center,
+		})
+		local liveDot = new("Frame", {
+			Parent = footer, AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -32, 0.5, 0), Size = UDim2.fromOffset(6, 6),
+			BackgroundColor3 = ACCENT, BorderSizePixel = 0, ZIndex = 1,
+		})
+		reg(liveDot, "accent")
+		new("UICorner", { Parent = liveDot, CornerRadius = UDim.new(1, 0) })
+		new("TextLabel", {
+			Parent = footer, AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(26, 12),
+			BackgroundTransparency = 1, Text = "LIVE",
+			TextColor3 = ACCENT, FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 9, TextXAlignment = Enum.TextXAlignment.Right,
+			TextYAlignment = Enum.TextYAlignment.Center,
+		})
+
+		-- ===== rig: body cloned from the LOCAL user id, anchored, idle loop =====
+		local rig = nil
+		pcall(function()
+			local model = Players:CreateHumanoidModelFromUserId(LocalPlayer.UserId)
+			if not model then error("CreateHumanoidModelFromUserId returned nil") end
+			model.Name = "HanamiPreviewRig"
+			for _, d in ipairs(model:GetDescendants()) do
+				if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+					d.Anchored = true
+				end
+			end
+			local hrp = model:FindFirstChild("HumanoidRootPart")
+			if hrp then hrp.Anchored = true end -- anchored explicitly, per spec
+			model:PivotTo(CFrame.new(0, 3, 0)) -- feet near y = 0, chest ~y = 3
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			if hum then
+				-- don't let the forklift overhead UI fight our name label
+				pcall(function() hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end)
+				local animator = hum:FindFirstChildOfClass("Animator")
+				if not animator then
+					animator = Instance.new("Animator")
+					animator.Parent = hum
+				end
+				pcall(function()
+					local anim = Instance.new("Animation")
+					anim.AnimationId = (hum.RigType == Enum.HumanoidRigType.R6)
+						and "rbxassetid://180435571"   -- R6 idle
+						or "rbxassetid://507766388"    -- R15 idle
+					local track = animator:LoadAnimation(anim)
+					track.Priority = Enum.AnimationPriority.Idle
+					track.Looped = true
+					track:Play(0.3)
+				end)
+			end
+			model.Parent = worldModel
+			rig = model
+		end)
+
+		-- chams for the preview rig: a Highlight adorned to the rig inside the
+		-- WorldModel (ViewportFrames render Highlights), driven by the esp_chams* flags
+		local pvCham = Instance.new("Highlight")
+		pvCham.Name = "HanamiPreviewCham"
+		pvCham.Adornee = rig
+		pvCham.FillTransparency = 0.5
+		pvCham.OutlineTransparency = 0
+		pvCham.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		pvCham.Enabled = false
+		pvCham.Parent = rig or worldModel
+
+		local function placePvLine(f, ax, ay, bx, by, col)
+			local dx, dy = bx - ax, by - ay
+			local len = math.sqrt(dx * dx + dy * dy)
+			if len < 1 then f.Visible = false return end
+			f.Size = UDim2.fromOffset(math.floor(len + 0.5), 2)
+			f.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
+			f.Rotation = math.deg(math.atan(dy, dx))
+			f.BackgroundColor3 = col
+			f.Visible = true
+		end
+
+		local function setPvVisible(v)
+			boxFrame.Visible = v
+			for _, f in ipairs(corners) do f.Visible = false end
+			hpBg.Visible = v
+			hpFill.Visible = v
+			hpText.Visible = v
+			nameLabel.Visible = v
+			distLabel.Visible = v
+			weapLabel.Visible = v
+			tracer.Visible = v
+			vaLine.Visible = v
+		end
+
+		-- ===== tick: orbit camera, sim HP, project rig → 2D overlay =====
+		local pvAngle = 0.8
+		local function tick(dt)
+			local pvAbs = viewport.AbsoluteSize
+			if pvAbs.X < 8 then return end -- panel collapsed / menu closed
+			local dv = tonumber(dt) or 0.016
+			pvAngle = pvAngle + dv * 0.35
+			local target = Vector3.new(0, 3.05, 0)
+			local radius = 4.6
+			local camY = target.Y + 1.15 + math.sin(os.clock() * 0.6) * 0.15
+			pvCam.CFrame = CFrame.lookAt(
+				Vector3.new(math.cos(pvAngle) * radius, camY, math.sin(pvAngle) * radius),
+				target
+			)
+
+			if not (Flags.esp_enabled) then
+				setPvVisible(false)
+				pvCham.Enabled = false
+				masterOffTag.Visible = true
+				return
+			end
+			masterOffTag.Visible = false
+			if not rig then setPvVisible(false) return end
+			local head = rig:FindFirstChild("Head")
+			local root = rig:FindFirstChild("HumanoidRootPart")
+			if not (head and root) then setPvVisible(false) return end
+
+			-- simulated preview health (slow sweep so both gradient ends show)
+			local frac = 0.62 + 0.36 * math.sin(os.clock() * 0.7)
+			pcall(function()
+				footerCaption.Text = string.format("LOCALPLAYER  ·  SIM HP %d%%  ·  128m", math.floor(frac * 100 + 0.5))
+			end)
+
+			-- project head/feet of the rig into viewport pixels
+			local headPos = head.Position + Vector3.new(0, 0.6, 0)
+			local footPos = root.Position - Vector3.new(0, 2.6, 0)
+			local hs = pvCam:WorldToViewportPoint(headPos)
+			local fs = pvCam:WorldToViewportPoint(footPos)
+			if not (hs.Z > 0 and fs.Z > 0) then setPvVisible(false) return end
+			local top, bottom = hs.Y, fs.Y
+			if bottom < top then top, bottom = bottom, top end
+			local rawH = bottom - top
+			if rawH < 2 then setPvVisible(false) return end
+			local bx = (hs.X + fs.X) * 0.5
+			local boxH = clamp(rawH, 18, pvAbs.Y - 4)
+			local boxW = clamp(boxH * 0.52, 10, pvAbs.X - 8)
+			local mid = (top + bottom) * 0.5
+			top = mid - boxH * 0.5
+			bottom = mid + boxH * 0.5
+
+			-- preview rig always reads as a VISIBLE target (green pair)
+			local boxCol = featureColor("esp_box_color", true)
+			local nameCol = featureColor("esp_name_color", true)
+			local distCol = featureColor("esp_distance_color", true)
+			local weapCol = featureColor("esp_weapon_color", true)
+			local tracerCol = featureColor("esp_tracer_color", true)
+			local cornered = Flags.esp_box_type == "Corner"
+			local filledLegacy = Flags.esp_box_type == "Filled"
+			local filledBoxOn = Flags.esp_filled_box and true or false
+			local wantWash = filledLegacy or filledBoxOn
+
+			-- box frame: wash + stroke / corner brackets (mirror of in-game cells)
+			local boxOn = Flags.esp_boxes and true or false
+			local washCol, washAlpha = boxCol, 0.78
+			if filledBoxOn then
+				washCol = HanamiColor.parse(tostring(Flags.esp_filled_color or ""), Color3.fromRGB(47, 47, 56))
+				washAlpha = clamp((tonumber(Flags.esp_filled_transparency) or 70) / 100, 0, 1)
+			end
+			boxFrame.BackgroundColor3 = washCol
+			boxFrame.BackgroundTransparency = wantWash and washAlpha or 1
+			boxFrame.Position = UDim2.fromOffset(math.floor(bx - boxW / 2), math.floor(top))
+			boxFrame.Size = UDim2.fromOffset(math.floor(boxW), math.floor(boxH))
+			boxStroke.Color = boxCol
+			boxStroke.Thickness = 1.25
+			boxStroke.Transparency = cornered and 1 or (wantWash and 0.25 or 0.4)
+			boxFrame.Visible = boxOn
+			for _, f in ipairs(corners) do
+				f.Visible = boxOn and cornered
+				f.BackgroundColor3 = boxCol
+			end
+
+			-- health strip + % text (gradient ends = the flagged colours)
+			local hpOn = Flags.esp_healthbar and true or false
+			hpBg.Visible = hpOn
+			hpFill.Visible = hpOn
+			if hpOn then
+				hpBg.Position = UDim2.fromOffset(math.floor(bx - boxW / 2 - 7), math.floor(top))
+				hpBg.Size = UDim2.fromOffset(3, math.floor(boxH))
+				hpGrad.Color = hpSequence()
+				hpFill.Size = UDim2.fromScale(1, 1 - frac)
+				if Flags.esp_health_text then
+					hpText.Text = string.format("%d%%", math.floor(frac * 100 + 0.5))
+					hpText.Position = UDim2.fromOffset(math.floor(bx - boxW / 2 - 10), math.floor(top + boxH * 0.5 - 5.5))
+					hpText.Visible = true
+				else
+					hpText.Visible = false
+				end
+			else
+				hpText.Visible = false
+			end
+
+			-- name (display name vs raw username) + distance (realistic constant)
+			local namesOn = Flags.esp_names and true or false
+			nameLabel.Visible = namesOn
+			if namesOn then
+				nameLabel.Text = (Flags.esp_display_names ~= false) and LocalPlayer.DisplayName or LocalPlayer.Name
+				nameLabel.TextColor3 = nameCol
+				nameLabel.Position = UDim2.fromOffset(math.floor(bx), math.floor(top - 13))
+			end
+			local distOn = Flags.esp_distance and true or false
+			distLabel.Visible = distOn
+			if distOn then
+				distLabel.Text = "128m"
+				distLabel.TextColor3 = distCol
+				distLabel.Position = UDim2.fromOffset(math.floor(bx), math.floor(bottom + 3))
+			end
+
+			-- held weapon/item line: your real held tool, else the sample label
+			local weapOn = Flags.esp_weapon and true or false
+			weapLabel.Visible = weapOn
+			if weapOn then
+				local toolIns = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
+				weapLabel.Text = toolIns and toolIns.Name or "Assault Rifle"
+				weapLabel.TextColor3 = weapCol
+				weapLabel.Position = UDim2.fromOffset(math.floor(bx), math.floor(bottom + 14))
+			end
+
+			-- chams: highlight adorned to the rig, driven by the esp_chams* flags
+			local chamsOn = Flags.esp_chams and true or false
+			pvCham.Enabled = chamsOn
+			if chamsOn then
+				local vis = visColor(true)
+				local chFillKey = tostring(Flags.esp_chams_color or "")
+				local chFill = chFillKey ~= "" and HanamiColor.parse(chFillKey, vis) or vis
+				local chOutKey = tostring(Flags.esp_chams_outline_color or "")
+				local chOut = chOutKey ~= "" and HanamiColor.parse(chOutKey, chFill) or chFill
+				pvCham.FillColor = chFill
+				pvCham.OutlineColor = chOut
+				pvCham.FillTransparency = clamp((tonumber(Flags.esp_chams_fill_transparency) or 50) / 100, 0, 1)
+				pvCham.OutlineTransparency = clamp((tonumber(Flags.esp_chams_outline_transparency) or 0) / 100, 0, 1)
+				pvCham.DepthMode = Flags.esp_chams_occluded and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
+			end
+
+			-- tracer: screen edge → box bottom (origin follows esp_tracer_origin)
+			if Flags.esp_tracers then
+				local origin = tostring(Flags.esp_tracer_origin or "Bottom")
+				local startY = (origin == "Center" and pvAbs.Y * 0.5) or (origin == "Top" and 0) or pvAbs.Y
+				placePvLine(tracer, pvAbs.X * 0.5, startY, bx, bottom, tracerCol)
+			else
+				tracer.Visible = false
+			end
+
+			-- view angle: head → head + look * size (flagged length/colour)
+			if Flags.esp_view_angle then
+				local vaKey = tostring(Flags.esp_viewangle_color or "")
+				local vaCol = vaKey ~= "" and HanamiColor.parse(vaKey, ACCENT) or ACCENT
+				local angleLen = clamp(tonumber(Flags.esp_viewangle_size) or 12, 1, 30)
+				local look = root.CFrame.LookVector
+				local a = pvCam:WorldToViewportPoint(head.Position)
+				local b = pvCam:WorldToViewportPoint(head.Position + look * angleLen)
+				if a.Z > 0 and b.Z > 0 then
+					placePvLine(vaLine, a.X, a.Y, b.X, b.Y, vaCol)
+				else
+					vaLine.Visible = false
+				end
+			else
+				vaLine.Visible = false
+			end
+		end
+
+		-- cleanup contract: unload AND re-execution must not leak rig/highlight/camera
+		local pvState = { cleaned = false }
+		local function cleanupPreview()
+			if pvState.cleaned then return end
+			pvState.cleaned = true
+			pcall(setPvVisible, false)
+			pcall(function() if pvCham then pvCham:Destroy() end end)
+			pcall(function() if rig then rig:Destroy() end end)
+			pcall(function() if pvCam then pvCam:Destroy() end end)
+			pcall(function() masterOffTag.Visible = false end)
+			pcall(function() panel.Visible = false end)
+			if Hanami._espPreview and Hanami._espPreview.cleanup == cleanupPreview then
+				Hanami._espPreview = nil
+			end
+		end
+		Hanami._espPreview = { cleanup = cleanupPreview }
+		-- unload path: trackConnection runs every registered Disconnect on unload
+		trackConnection({ Disconnect = cleanupPreview })
+		-- live render loop (RenderStepped, like the rest of the HUD)
+		trackConnection(RunService.RenderStepped:Connect(tick))
+	end
+
 	local s2 = makeSection(colR, "Render")
 	makeToggle(s2, "Distance", "esp_distance")
+	HanamiColorRow(s2, "Distance color", "esp_distance_color")
 	makeToggle(s2, "Tracers", "esp_tracers")
+	makeDropdown(s2, "Tracer origin", "esp_tracer_origin", { "Bottom", "Center", "Top" })
 	makeToggle(s2, "Chams", "esp_chams")
 	makeToggle(s2, "Chams occluded", "esp_chams_occluded")
+	HanamiColorRow(s2, "Chams fill", "esp_chams_color")
+	HanamiColorRow(s2, "Chams outline", "esp_chams_outline_color")
+	makeSlider(s2, "Chams fill transparency", "esp_chams_fill_transparency", 0, 100, 5, "%")
+	makeSlider(s2, "Chams outline transparency", "esp_chams_outline_transparency", 0, 100, 5, "%")
 	HanamiColorRow(s2, "Visible color", "esp_visible_color")
 	HanamiColorRow(s2, "Occluded color", "esp_occluded_color")
 	makeLabel(s2, "Per-feature overrides — clear stock behavior: empty follows the visible/occluded pair (click a swatch to pin a color).")
