@@ -9980,30 +9980,6 @@ end)()
 	local _saTarget = nil
 	local saRedirectAt = 0
 
-	-- claim scheduler: Heartbeat-drained queue. task.delay callbacks silently
-	-- never fire on this executor, which killed every claim (markers: 0).
-	-- Claims are flight-timed and dropped on unload / SA off.
-	local pendingClaims = {}
-	local function queueClaim(delaySec, fn)
-		pendingClaims[#pendingClaims + 1] = { at = os.clock() + math.max(0, tonumber(delaySec) or 0), fn = fn }
-	end
-	local function drainClaims()
-		if #pendingClaims == 0 then return end
-		if not saActive then
-			if type(table.clear) == "function" then table.clear(pendingClaims) else pendingClaims = {} end
-			return
-		end
-		local now = os.clock()
-		for i = #pendingClaims, 1, -1 do
-			if now >= pendingClaims[i].at then
-				local fn = pendingClaims[i].fn
-				table.remove(pendingClaims, i)
-				pcall(fn)
-			end
-		end
-	end
-	trackConnection(RunService.Heartbeat:Connect(drainClaims))
-
 	local function refreshRemotes()
 		if remotesResolved then return true end
 		if not RS then return false end
@@ -10962,10 +10938,9 @@ pcall(installBowHeldView)
 							local travel = (aimPoint - a[1]).Magnitude / math.max(speed, 1)
 							if claimId ~= nil then
 								-- a real bullet takes time to arrive; claiming on the same
-								-- frame is rejected past ~600m. Claim after flight time
-								-- via the Heartbeat-drained queue (task.delay never fires)
+								-- frame is rejected past ~600m. Delay by travel time.
 								local claim, part, point = claimId, aimPart, aimPoint
-								queueClaim(travel, function()
+								task.delay(travel, function()
 									firingOwn = true
 									pcall(function()
 										HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
