@@ -2005,8 +2005,8 @@ do
 	local hitMarker = new("Frame", {
 	Name = "HitMarker",
 	Parent = screenGui,
-	AnchorPoint = Vector2.new(1, 0.5),
-	Position = UDim2.new(0.92, 0, 0.70, 0),
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(0.975, 0, 0, 46),
 	Size = UDim2.fromOffset(284, 40),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
