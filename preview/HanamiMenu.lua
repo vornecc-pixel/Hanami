@@ -1,5 +1,5 @@
 --[[
-	Hanami UI — gamesense-style Lua (Luau) menu.
+	OV-X (overtonight) — menu shell in Lua (Luau).
 
 	Menu SHELL only. This file renders the interface and keeps UI state
 	(flags, keybind, configs). It contains NO game/cheat logic of any kind:
@@ -9,6 +9,8 @@
 
 	What's included:
 	  * 6 tabs: Combat, ESP, World Visuals, Misc/Exploits, Settings, Players
+	  * Settings gear lives in the rail; the other five tabs sit in the top bar
+	  * OV-X branding: gradient wordmark + Lua-drawn OV-X logo, hit markers API
 	  * Rebindable menu toggle key (default Insert), Backspace clears, Escape cancels rebind
 	  * Drag by the top strip only
 	  * Config system: create / update / load / refresh list
@@ -143,6 +145,70 @@ local function gradientV(instance, topColor, bottomColor)
 	})
 end
 
+-- ---- OV-X brand: magenta → purple gradient, drawn as Roblox primitives ----
+local ovGradients = {} -- swept every frame in the ambient loop
+local function makeOvGradient(instance, rotation)
+	local grad = new("UIGradient", {
+		Parent = instance,
+		Rotation = rotation or 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(236, 64, 133)),
+			ColorSequenceKeypoint.new(0.38, Color3.fromRGB(203, 47, 164)),
+			ColorSequenceKeypoint.new(0.72, Color3.fromRGB(147, 61, 226)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(95, 38, 194)),
+		}),
+		Offset = Vector2.new(0, 0),
+	})
+	ovGradients[#ovGradients + 1] = grad
+	return grad
+end
+
+-- the logo: gradient ring + stylized diagonal "X" (long tail, counter-bar, detached notch)
+local function makeLogo(parent, size, zindex)
+	size = size or 30
+	zindex = zindex or 3
+	local logo = new("Frame", {
+		Name = "OVXLogo",
+		Parent = parent,
+		Size = UDim2.fromOffset(size, size),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = zindex,
+	})
+	local ring = new("Frame", {
+		Parent = logo,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = zindex,
+	})
+	new("UICorner", { Parent = ring, CornerRadius = UDim.new(1, 0) })
+	local ringStroke = new("UIStroke", {
+		Parent = ring,
+		Color = Color3.fromRGB(255, 255, 255),
+		Thickness = math.max(2, size * 0.14),
+	})
+	makeOvGradient(ringStroke, 75)
+	local function bar(rot, len, thick, xScale, yScale)
+		local b = new("Frame", {
+			Parent = logo,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5 + (xScale or 0), 0, 0.5 + (yScale or 0), 0),
+			Size = UDim2.fromOffset(len, thick),
+			Rotation = rot,
+			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+			BorderSizePixel = 0,
+			ZIndex = zindex + 1,
+		})
+		makeOvGradient(b, 90)
+		return b
+	end
+	bar(45, size * 1.5, math.max(2, size * 0.24), 0.04, 0.04) -- main diagonal (long tail, lower right)
+	bar(-45, size * 0.94, math.max(2, size * 0.22)) -- counter diagonal
+	bar(-45, size * 0.28, math.max(2, size * 0.15), 0.27, -0.27) -- detached notch, upper right
+	return logo
+end
+
 local function addPattern(parent)
 	new("ImageLabel", {
 		Name = "Pattern",
@@ -186,11 +252,12 @@ local DEFAULTS = {
 	freecam = false,
 	-- Settings
 	notifications = true,
+	hit_marker_enabled = true,
 	menu_scale = 1,
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
-	theme = "Gamesense",
+	theme = "Amethyst",
 	font = "SourceSansPro",
 }
 
@@ -470,43 +537,30 @@ local caption = new("Frame", {
 	ZIndex = 2,
 })
 caption.Active = true
-local chevron = new("TextLabel", {
-	Parent = caption,
-	Position = UDim2.fromOffset(16, 0),
-	Size = UDim2.fromOffset(14, 34),
-	BackgroundTransparency = 1,
-	Text = "›",
-	TextColor3 = ACCENT,
-	FontFace = zfont(Enum.FontWeight.Bold),
-	TextSize = 16,
-	TextXAlignment = Enum.TextXAlignment.Left,
-})
-reg(chevron, "text")
 local pageTitle = new("TextLabel", {
 	Name = "PageTitle",
 	Parent = caption,
-	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, -20, 0, 0),
-	Size = UDim2.fromOffset(200, 34),
+	Position = UDim2.fromOffset(192, 0),
+	Size = UDim2.fromOffset(240, 34),
 	BackgroundTransparency = 1,
 	Text = "COMBAT",
 	TextColor3 = Color3.fromRGB(217, 217, 217),
 	FontFace = zfont(Enum.FontWeight.Bold),
-	TextSize = 15,
-	TextXAlignment = Enum.TextXAlignment.Center,
+	TextSize = 14,
+	TextXAlignment = Enum.TextXAlignment.Left,
 })
-new("TextLabel", {
+makeOvGradient(new("TextLabel", {
 	Parent = caption,
 	AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(1, -16, 0, 0),
-	Size = UDim2.fromOffset(110, 34),
+	Position = UDim2.new(1, -14, 0, 0),
+	Size = UDim2.fromOffset(92, 34),
 	BackgroundTransparency = 1,
-	Text = "G A M E S E N S E",
-	TextColor3 = Color3.fromRGB(138, 138, 138),
+	Text = "O V - X",
+	TextColor3 = Color3.fromRGB(255, 255, 255),
 	FontFace = zfont(Enum.FontWeight.Bold),
-	TextSize = 9,
+	TextSize = 11,
 	TextXAlignment = Enum.TextXAlignment.Right,
-})
+}), 0)
 
 -- content host under the caption
 local content = new("Frame", {
@@ -674,24 +728,55 @@ new("ImageLabel", { -- faint dot-grid behind the wordmark
 	BorderSizePixel = 0,
 	ZIndex = 50,
 })
-local unloadedWordmark = new("TextLabel", {
+do
+	local unloadedLogo = makeLogo(unloadedGui, 84, 51)
+	unloadedLogo.AnchorPoint = Vector2.new(0.5, 0.5)
+	unloadedLogo.Position = UDim2.new(0.5, 0, 0.5, -74)
+end
+new("TextLabel", { -- kicker
 	Parent = unloadedGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, -16),
-	Size = UDim2.fromOffset(400, 52),
+	Size = UDim2.fromOffset(300, 14),
 	BackgroundTransparency = 1,
-	Text = 'game<font color="#99c427"><b>sense</b></font>',
-	RichText = true,
-	TextColor3 = Color3.fromRGB(217, 217, 217),
+	Text = "O V - X",
+	TextColor3 = Color3.fromRGB(120, 120, 120),
+	FontFace = Font.new("rbxasset://fonts/families/RobotoMono.json", Enum.FontWeight.Bold),
+	TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	ZIndex = 51,
+})
+local unloadedWordmark = new("TextLabel", {
+	Parent = unloadedGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 22),
+	Size = UDim2.fromOffset(620, 54),
+	BackgroundTransparency = 1,
+	Text = "| OverTonight |",
+	TextColor3 = Color3.fromRGB(255, 255, 255),
 	FontFace = zfont(Enum.FontWeight.Bold),
 	TextSize = 42,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	ZIndex = 51,
+})
+makeOvGradient(unloadedWordmark, 0)
+new("TextLabel", { -- terminal flavor line
+	Parent = unloadedGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 58),
+	Size = UDim2.fromOffset(560, 16),
+	BackgroundTransparency = 1,
+	Text = "root@overtonight ~# ui_terminated — gg ez",
+	TextColor3 = Color3.fromRGB(124, 252, 103),
+	FontFace = Font.new("rbxasset://fonts/families/RobotoMono.json", Enum.FontWeight.Regular),
+	TextSize = 12,
 	TextXAlignment = Enum.TextXAlignment.Center,
 	ZIndex = 51,
 })
 local unloadedHint = new("TextLabel", {
 	Parent = unloadedGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 34),
+	Position = UDim2.new(0.5, 0, 0.5, 92),
 	Size = UDim2.fromOffset(460, 18),
 	BackgroundTransparency = 1,
 	Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD",
@@ -710,18 +795,18 @@ local function showUnloaded()
 	if not lifecycle.alive then
 		return
 	end
-	lifecycle.alive = false
 	unloaded = true
 	unloadedHintRef.Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD"
 	unloadedGui.Visible = true
 	tween(unloadedGui, { BackgroundTransparency = 0.45 }, 0.25)
 	hideWindow()
-	for _, conn in ipairs(lifecycle.connections) do
-		pcall(function()
-			conn:Disconnect()
-		end)
-	end
-	task.delay(1.5, function()
+	task.delay(2.5, function()
+		lifecycle.alive = false -- stop ambient animation now
+		for _, conn in ipairs(lifecycle.connections) do
+			pcall(function()
+				conn:Disconnect()
+			end)
+		end
 		pcall(function()
 			screenGui:Destroy()
 		end)
@@ -739,6 +824,64 @@ local function disableAllFeatures()
 		end
 	end
 	Hanami.Notify("Flags", "Disabled " .. count .. " flag(s)", 2.4)
+end
+
+-- ============ hit marker (white X flash, screen center-bottom) ============
+do
+	local hitMarker = new("Frame", {
+	Name = "HitMarker",
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.68, 0),
+	Size = UDim2.fromOffset(120, 120),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 28,
+})
+local hitScale = new("UIScale", { Parent = hitMarker, Scale = 1 })
+local HIT_BAR = 22
+local hitParts = {}
+for _, spec in ipairs({ { -13, -13, 45 }, { 13, -13, -45 }, { -13, 13, -45 }, { 13, 13, 45 } }) do
+	local dx, dy, rot = spec[1], spec[2], spec[3]
+	local bar = new("Frame", {
+		Parent = hitMarker,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, dx, 0.5, dy),
+		Size = UDim2.fromOffset(HIT_BAR, 3),
+		Rotation = rot,
+		BackgroundColor3 = Color3.fromRGB(240, 240, 240),
+		BorderSizePixel = 0,
+		ZIndex = 28,
+	})
+	new("UIStroke", { Parent = bar, Color = Color3.fromRGB(10, 10, 10), Thickness = 1, Transparency = 0.25 })
+	hitParts[#hitParts + 1] = bar
+end
+local hitMarkerToken = 0
+local function fireHitMarker(force)
+	if not force and not Flags.hit_marker_enabled then
+		return
+	end
+	hitMarkerToken = hitMarkerToken + 1
+	local token = hitMarkerToken
+	hitMarker.Visible = true
+	hitScale.Scale = 1.6
+	for _, bar in ipairs(hitParts) do
+		bar.BackgroundTransparency = 0
+	end
+	tween(hitScale, { Scale = 1 }, 0.3, Enum.EasingStyle.Quad)
+	for _, bar in ipairs(hitParts) do
+		tween(bar, { BackgroundTransparency = 1 }, 0.45, Enum.EasingStyle.Quad)
+	end
+	task.delay(0.5, function()
+		if token ~= hitMarkerToken then
+			return
+		end
+		hitMarker.Visible = false
+	end)
+	Hanami._hitMarkersFired = (Hanami._hitMarkersFired or 0) + 1
+end
+	Hanami.HitMarker = fireHitMarker
 end
 
 -- ============ row builders (gamesense chrome) ============
@@ -1359,6 +1502,13 @@ do
 	makeToggle(accuracy, "No recoil", "wm_norecoil")
 	makeToggle(accuracy, "No spread", "wm_nospread")
 
+	local hitmarkers = makeSection(colR, "Hit markers")
+	makeToggle(hitmarkers, "Hit markers", "hit_marker_enabled")
+	makeButton(hitmarkers, "Test hit marker", function()
+		Hanami.HitMarker(true)
+	end)
+	makeLabel(hitmarkers, "White X flash at screen center-bottom on hit. Companion scripts call Hanami.HitMarker() — the toggle gates it.")
+
 	local about = makeSection(colR, "About")
 	makeLabel(about, "State only — no aim logic is included. Attach your own via Hanami.OnFlag.")
 end
@@ -1914,7 +2064,7 @@ end)
 refreshRoster()
 makeLabel(rosterSection, "Local reference only — lists players in your server. Nothing is sent anywhere.")
 
--- ============ sidebar tabs ============
+-- ============ tabs: Settings gear in the rail, the rest in the top bar ============
 local TAB_DEFS = {
 	{ name = "Combat", icon = ICON_COMBAT },
 	{ name = "ESP", icon = ICON_ESP },
@@ -1925,12 +2075,25 @@ local TAB_DEFS = {
 }
 local currentTab = "Combat"
 local sideButtons = {}
+local topButtons = {}
 
-local sidebarLayout = new("UIListLayout", {
+-- OV-X logo pinned on top of the rail
+do
+	local sidebarLogo = makeLogo(sidebar, 30, 3)
+	sidebarLogo.Position = UDim2.fromOffset((SIDEBAR_W - 30) / 2, 14)
+end
+new("TextLabel", {
 	Parent = sidebar,
-	FillDirection = Enum.FillDirection.Vertical,
-	Padding = UDim.new(0, 0),
-	SortOrder = Enum.SortOrder.LayoutOrder,
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -12),
+	Size = UDim2.fromOffset(60, 14),
+	BackgroundTransparency = 1,
+	Text = "O V - X",
+	TextColor3 = Color3.fromRGB(84, 84, 84),
+	FontFace = Font.new("rbxasset://fonts/families/RobotoMono.json", Enum.FontWeight.Bold),
+	TextSize = 10,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	ZIndex = 2,
 })
 
 local function animatePageIn(page)
@@ -1962,8 +2125,8 @@ local function selectTab(name)
 		refs.bar.Visible = active
 		refs.glow.Visible = active
 		if active then
-			refs.bar.Size = UDim2.new(0, 3, 0, 0)
-			tween(refs.bar, { Size = UDim2.new(0, 3, 0, 46) }, 0.28, Enum.EasingStyle.Back)
+			refs.bar.Size = refs.barZero
+			tween(refs.bar, { Size = refs.barFull }, 0.28, Enum.EasingStyle.Back)
 			refs.scale.Scale = 1.22
 			tween(refs.scale, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
 		end
@@ -1972,31 +2135,54 @@ local function selectTab(name)
 	animatePageIn(pages[name])
 end
 
-for index, def in ipairs(TAB_DEFS) do
-	local cell = new("TextButton", {
+do
+	local function buildTabButton(def, index, parent, horizontal)
+	local cellProps = {
 		Name = def.name,
-		Parent = sidebar,
-		Size = UDim2.new(1, 0, 0, 64),
+		Parent = parent,
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Text = "",
 		AutoButtonColor = false,
 		LayoutOrder = index,
-	})
-	local bar = new("Frame", {
-		Parent = cell,
-		Position = UDim2.fromOffset(0, 9),
-		Size = UDim2.new(0, 3, 0, 46),
-		BackgroundColor3 = ACCENT,
-		BorderSizePixel = 0,
-		Visible = false,
-	})
+	}
+	if horizontal then
+		cellProps.Position = UDim2.fromOffset(6 + (index - 1) * 36, 2)
+		cellProps.Size = UDim2.fromOffset(32, 30)
+		cellProps.ZIndex = 5
+	else
+		cellProps.Size = UDim2.new(1, 0, 0, 64)
+		cellProps.Position = UDim2.fromOffset(0, 58 + (index - 1) * 64)
+	end
+	local cell = new("TextButton", cellProps)
+	local bar
+	if horizontal then
+		bar = new("Frame", {
+			Parent = cell,
+			AnchorPoint = Vector2.new(0.5, 1),
+			Position = UDim2.new(0.5, 0, 1, 1),
+			Size = UDim2.new(0, 0, 0, 3),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 5,
+		})
+	else
+		bar = new("Frame", {
+			Parent = cell,
+			Position = UDim2.fromOffset(0, 9),
+			Size = UDim2.new(0, 3, 0, 46),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0,
+			Visible = false,
+		})
+	end
 	reg(bar, "accent")
 	local glow = new("ImageLabel", {
 		Parent = cell,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.fromOffset(62, 62),
+		Size = UDim2.fromOffset(horizontal and 30 or 62, horizontal and 30 or 62),
 		BackgroundTransparency = 1,
 		Image = def.icon,
 		ImageColor3 = ACCENT,
@@ -2009,12 +2195,12 @@ for index, def in ipairs(TAB_DEFS) do
 		Parent = cell,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.fromOffset(44, 44),
+		Size = UDim2.fromOffset(horizontal and 19 or 44, horizontal and 19 or 44),
 		BackgroundTransparency = 1,
 		Image = def.icon,
 		ImageColor3 = ICON_OFF,
 		ScaleType = Enum.ScaleType.Fit,
-		ZIndex = 3,
+		ZIndex = horizontal and 5 or 3,
 	})
 	local iconScale = new("UIScale", { Parent = icon, Scale = 1 })
 	cell.MouseEnter:Connect(function()
@@ -2032,7 +2218,28 @@ for index, def in ipairs(TAB_DEFS) do
 	cell.MouseButton1Click:Connect(function()
 		selectTab(def.name)
 	end)
-	sideButtons[def.name] = { cell = cell, icon = icon, bar = bar, glow = glow, scale = iconScale }
+	if horizontal then
+		topButtons[#topButtons + 1] = cell
+	end
+	sideButtons[def.name] = {
+		cell = cell,
+		icon = icon,
+		bar = bar,
+		glow = glow,
+		scale = iconScale,
+		barZero = horizontal and UDim2.new(0, 0, 0, 3) or UDim2.new(0, 3, 0, 0),
+		barFull = horizontal and UDim2.new(0, 24, 0, 3) or UDim2.new(0, 3, 0, 46),
+	}
+end
+	local topIndex = 0
+	for _, def in ipairs(TAB_DEFS) do
+		if def.name == "Settings" then
+			buildTabButton(def, 1, sidebar, false)
+		else
+			topIndex = topIndex + 1
+			buildTabButton(def, topIndex, caption, true)
+		end
+	end
 end
 
 -- ============ theme / font engine ============
@@ -2046,7 +2253,7 @@ local function applyFont(name)
 end
 
 local function applyTheme(name)
-	local theme = THEMES[name] or THEMES.Gamesense
+	local theme = THEMES[name] or THEMES.Amethyst
 	ACCENT = theme.Accent
 	ACCENT_DARK = theme.Dark
 	ACCENT_SOFT = theme.Soft
@@ -2072,7 +2279,6 @@ local function applyTheme(name)
 		refs.icon.ImageColor3 = active and ICON_ON or ICON_OFF
 		refs.glow.ImageColor3 = ACCENT
 	end
-	unloadedWordmark.Text = ('game<font color="#%s"><b>sense</b></font>'):format(theme.Hex)
 end
 
 local appliedTheme, appliedFont
@@ -2093,11 +2299,21 @@ syncThemeFont()
 local draggingWindow = false
 local dragOrigin, windowOrigin
 caption.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		draggingWindow = true
-		dragOrigin = input.Position
-		windowOrigin = outline.Position
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
 	end
+	-- don't hijack presses that land on the top tab buttons
+	for _, btn in ipairs(topButtons) do
+		local p = btn.AbsolutePosition
+		local sz = btn.AbsoluteSize
+		local pos = input.Position
+		if pos.X >= p.X and pos.X <= p.X + sz.X and pos.Y >= p.Y and pos.Y <= p.Y + sz.Y then
+			return
+		end
+	end
+	draggingWindow = true
+	dragOrigin = input.Position
+	windowOrigin = outline.Position
 end)
 trackConnection(UserInputService.InputChanged:Connect(function(input)
 	if not draggingWindow then
@@ -2211,7 +2427,7 @@ local watermark = new("Frame", {
 	Parent = screenGui,
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, -14, 0, 14),
-	Size = UDim2.fromOffset(154, 26),
+	Size = UDim2.fromOffset(172, 26),
 	BackgroundColor3 = OUTLINE,
 	BorderSizePixel = 0,
 	ZIndex = 25,
@@ -2233,18 +2449,22 @@ local wmBar = new("Frame", {
 	ZIndex = 26,
 })
 reg(wmBar, "accent")
-local wmBrand = new("TextLabel", {
+do
+	local wmLogo = makeLogo(watermark, 18, 26)
+	wmLogo.Position = UDim2.fromOffset(6, 4)
+end
+makeOvGradient(new("TextLabel", {
 	Parent = watermark,
-	Position = UDim2.fromOffset(10, 0),
-	Size = UDim2.new(0, 76, 1, 0),
+	Position = UDim2.fromOffset(29, 0),
+	Size = UDim2.new(0, 56, 1, 0),
 	BackgroundTransparency = 1,
-	Text = "gamesense",
-	TextColor3 = ACCENT,
+	Text = "OV-X",
+	TextColor3 = Color3.fromRGB(255, 255, 255),
 	FontFace = zfont(Enum.FontWeight.Bold),
 	TextSize = 12,
 	TextXAlignment = Enum.TextXAlignment.Left,
 	ZIndex = 26,
-})
+}), 0)
 local fpsLabel = new("TextLabel", {
 	Parent = watermark,
 	AnchorPoint = Vector2.new(1, 0),
@@ -2258,7 +2478,6 @@ local fpsLabel = new("TextLabel", {
 	TextXAlignment = Enum.TextXAlignment.Right,
 	ZIndex = 26,
 })
-reg(wmBrand, "text")
 Hanami.OnFlag("watermark", function(v)
 	watermark.Visible = v and true or false
 end)
@@ -2283,6 +2502,19 @@ end
 task.spawn(function()
 	while lifecycle.alive do
 		local t = os.clock()
+		local sweep = math.sin(t * 1.6) * 0.42
+		for _, grad in ipairs(ovGradients) do
+			grad.Offset = Vector2.new(sweep, 0)
+		end
+		if unloaded then
+			-- occasional glitch jitter on the farewell wordmark
+			if (t % 0.7) < 0.05 then
+				local dx = (math.random(0, 6) - 3)
+				unloadedWordmark.Position = UDim2.new(0.5, dx, 0.5, 22)
+			else
+				unloadedWordmark.Position = UDim2.new(0.5, 0, 0.5, 22)
+			end
+		end
 		for _, refs in pairs(sideButtons) do
 			if refs.glow.Visible then
 				refs.glow.ImageTransparency = 0.5 + (math.sin(t * 2.3) * 0.5 + 0.5) * 0.28
@@ -2299,6 +2531,6 @@ task.defer(function()
 end)
 selectTab("Combat")
 refreshKeyUI()
-Hanami.Notify("gamesense", "ui preview loaded — press INS to hide", 4)
+Hanami.Notify("OV-X", "menu loaded — press INS to hide", 4)
 
 return Hanami
