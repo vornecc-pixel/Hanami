@@ -616,7 +616,7 @@ local DEFAULTS = {
 	kill_popup_sound = true,
 	kill_popup_volume = 10,
 	kill_popup_at_head = true, -- skull burst + popup anchored on the victim's head
-	esp_preview_zoom = 5.2,    -- camera orbit radius in the ESP live preview (studs)
+	esp_preview_zoom = 7.6,    -- camera orbit radius in the ESP live preview (studs)
 	section_order = {},        -- persisted drag-reorder layout: hostKey -> { title, ... }
 	low_fps_on_minimize = true,  -- window unfocused/minimized: HUD crawls to 4 Hz
 	hud_card_pos = "",   -- Target Info panel drag rest position (scale,offX,scale,offY)
@@ -4812,16 +4812,17 @@ end
 -- Streak: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL ->
 -- PENTA KILL -> DEVIOUSS!! -> wraps back to 1 X KILL!. A kill that lands
 -- more than 2 s after the previous one starts the streak over.
--- The popup spawns ON the victim's head (world-projected, kill_popup_at_head),
--- else at your FOV with a random offset — always with a fresh random jitter,
--- a spinning blood sigil, elastic punch, shake and back-arched fraktur type.
+-- The popup spawns ON the victim's head (world-projected, kill_popup_at_head) and
+-- rides it every frame, with a small random jitter — no projectable head means no
+-- popup (streak + sound still land; unlike fixed mode). Featuring a spinning blood
+-- sigil, elastic punch, shake and back-arched fraktur type.
 -- Fades out 2 s after the last kill (Heartbeat-driven fade).
 -- Position (kill_popup_x / kill_popup_y, used when kill_popup_at_head is off)
 -- and size (kill_popup_scale) are user-tweakable in the Kill popup section.
 do
 	local KILL_DECAL = "rbxassetid://16780435391"
 	local KILL_TEXTS = { "1 X KILL!", "2 X DOUBLE-KILL!", "TRIPLE KILL!", "MULTI-KILL", "PENTA KILL", "DEVIOUSS!!" }
-	local KILL_BOX_W, KILL_BOX_H = 420, 138
+	local KILL_BOX_W, KILL_BOX_H = 280, 92
 	local GAP_BEFORE_RESET = 2.0
 	local FADE_AFTER = 2.0
 	-- fraktur display face (BlackFlag-style); exact font = uploaded Font asset
@@ -4878,13 +4879,13 @@ do
 	})
 	local barA = new("Frame", {
 		Parent = sigil, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.92, 0, 0, 26),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.92, 0, 0, 15),
 		BackgroundColor3 = Color3.fromRGB(148, 16, 10), BackgroundTransparency = 0.22,
 		BorderSizePixel = 0, ZIndex = 35,
 	})
 	local barB = new("Frame", {
 		Parent = sigil, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.92, 0, 0, 26), Rotation = 90,
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.92, 0, 0, 15), Rotation = 90,
 		BackgroundColor3 = Color3.fromRGB(148, 16, 10), BackgroundTransparency = 0.22,
 		BorderSizePixel = 0, ZIndex = 35,
 	})
@@ -4901,7 +4902,7 @@ do
 		Parent = popup,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.new(0.22, 0, 0.5, 0),
-		Size = UDim2.fromOffset(96, 96),
+		Size = UDim2.fromOffset(62, 62),
 		BackgroundTransparency = 1,
 		Image = (Hanami.Assets and Hanami.Assets.kill) or KILL_DECAL,
 		ScaleType = Enum.ScaleType.Fit,
@@ -4913,15 +4914,15 @@ do
 		Name = "StreakText",
 		Parent = popup,
 		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 132, 0.5, 0),
-		Size = UDim2.new(1, -140, 0, 48),
+		Position = UDim2.new(0, 100, 0.5, 0),
+		Size = UDim2.new(1, -108, 0, 36),
 		BackgroundTransparency = 1,
 		Text = "1 X KILL!",
 		TextColor3 = Color3.fromRGB(255, 72, 44),
 		TextStrokeColor3 = Color3.fromRGB(10, 1, 1),
 		TextStrokeTransparency = 0.05,
 		FontFace = Font.new(GOTHIC_FONT, Enum.FontWeight.Bold),
-		TextSize = 31,
+		TextSize = 21,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Center,
 		ZIndex = 36,
@@ -4957,24 +4958,26 @@ do
 	local fadeStart = nil
 	local shakeUntil = 0
 	local pulse1At, pulse2At = nil, nil
-	local baseX, baseY = 0, 0 -- pixel anchor set at each fire()
+	local baseX, baseY = 0, 0 -- head-projected every frame while the popup is visible
+	local currentVictimHead = nil -- { head, jx, jy } while a head-anchored popup is live
 
 	local function applyKillPopupLayout()
 		local s = clamp(tonumber(Flags.kill_popup_scale) or 1, 0.5, 2.5)
 		popup.Size = UDim2.fromOffset(math.floor(KILL_BOX_W * s), math.floor(KILL_BOX_H * s))
-		local img = math.floor(96 * s)
+		local img = math.floor(62 * s)
 		sigil.Size = UDim2.fromOffset(math.floor(img * 1.3), math.floor(img * 1.3))
 		sigil.Position = UDim2.new(0, math.floor(KILL_BOX_H * 0.5 * s) + 2, 0.5, 0)
 		skull.Size = UDim2.fromOffset(img, img)
 		skull.Position = sigil.Position
 		label.Position = UDim2.new(0, math.floor(KILL_BOX_H * s + 6), 0.5, 0)
-		label.Size = UDim2.new(1, -math.floor(KILL_BOX_H * s + 12), 0, math.floor(50 * s))
-		label.TextSize = math.max(14, math.floor(31 * s))
-		barA.Size = UDim2.new(0.92, 0, 0, math.floor(24 * s))
-		barB.Size = UDim2.new(0.92, 0, 0, math.floor(24 * s))
+		label.Size = UDim2.new(1, -math.floor(KILL_BOX_H * s + 12), 0, math.floor(36 * s))
+		label.TextSize = math.max(11, math.floor(21 * s))
+		barA.Size = UDim2.new(0.92, 0, 0, math.floor(15 * s))
+		barB.Size = UDim2.new(0.92, 0, 0, math.floor(15 * s))
 		barA.BackgroundTransparency, barB.BackgroundTransparency = 0.22, 0.22
 		-- fixed-position mode honours the X/Y sliders live
 		if Flags.kill_popup_at_head == false then
+			currentVictimHead = nil
 			local cam = workspace and workspace.CurrentCamera
 			local vp = cam and cam.ViewportSize
 			local px = vp and vp.X or 460
@@ -5023,12 +5026,10 @@ do
 		playKillSound(streak)
 		applyKillPopupLayout()
 
-		-- spawn point: the victim's head (world-projected) with a random
-		-- jitter; otherwise your FOV centre + a wider random offset; explicit
-		-- fixed mode uses the X/Y sliders (handled in applyKillPopupLayout).
+		-- spawn point: ON THE VICTIM'S HEAD (world-projected) with a random
+		-- jitter. Head-only mode: no projectable head means no popup this kill
+		-- (streak + sound still land). Fixed mode keeps the X/Y sliders.
 		local cam = workspace and workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize
-		local vpw, vph = (vp and vp.X) or 460, (vp and vp.Y) or 400
 		local px, py
 		local headPart = nil
 		if Flags.kill_popup_at_head ~= false and cam then
@@ -5038,43 +5039,56 @@ do
 			if headPart then
 				local ok, sp, on = pcall(function() return cam:WorldToViewportPoint(headPart.Position + Vector3.new(0, 0.9, 0)) end)
 				if ok and on and sp and sp.Z > 0 then
-					local jx, jy = (math.random() * 2 - 1) * 70, (math.random() * 2 - 1) * 42
+					local jx, jy = (math.random() * 2 - 1) * 48, (math.random() * 2 - 1) * 30
 					px, py = sp.X + jx, sp.Y + jy
+					currentVictimHead = { head = headPart, jx = jx, jy = jy }
 				end
 			end
 		end
-		if not px and Flags.kill_popup_at_head ~= false then
-			local jx, jy = (math.random() * 2 - 1) * 120, (math.random() * 2 - 1) * 80
-			px, py = vpw * 0.5 + jx, vph * 0.3 + jy
+		-- test fire (no victim): always pops — near screen centre with a random offset
+		if victimModel == nil and Flags.kill_popup_at_head ~= false and not px then
+			local vpSize = cam and cam.ViewportSize
+			local w = (vpSize and vpSize.X) or 460
+			local h = (vpSize and vpSize.Y) or 400
+			px = w * 0.5 + (math.random() * 2 - 1) * 90
+			py = h * 0.3 + (math.random() * 2 - 1) * 55
+			currentVictimHead = nil
 		end
+		local fireVisuals = (Flags.kill_popup_at_head == false) or (px ~= nil)
 		if px then
 			baseX, baseY = px, py
 			popup.Position = UDim2.fromOffset(math.floor(px), math.floor(py))
+		elseif Flags.kill_popup_at_head ~= false then
+			currentVictimHead = nil
 		end
 
-		-- loose the embers from the skull
-		table.clear(emberState)
-		for i = 1, #embers do
-			local ang = math.random() * math.pi * 2
-			local dist = 55 + math.random() * 95
-			emberState[i] = { vx = math.cos(ang) * dist, vy = math.sin(ang) * dist, t0 = now, dur = 0.45 + math.random() * 0.45 }
-			embers[i].Visible = true
-			embers[i].BackgroundTransparency = 0
+		if fireVisuals then
+			-- loose the embers from the skull
+			table.clear(emberState)
+			for i = 1, #embers do
+				local ang = math.random() * math.pi * 2
+				local dist = 55 + math.random() * 95
+				emberState[i] = { vx = math.cos(ang) * dist, vy = math.sin(ang) * dist, t0 = now, dur = 0.45 + math.random() * 0.45 }
+				embers[i].Visible = true
+				embers[i].BackgroundTransparency = 0
+			end
+			label.Text = KILL_TEXTS[streak]
+			skull.ImageTransparency = 0
+			label.TextTransparency = 0
+			label.TextStrokeTransparency = 0.05
+			barA.BackgroundTransparency, barB.BackgroundTransparency = 0, 0
+			popup.Visible = true
+			scale.Scale = 2.5
+			tween(scale, { Scale = 1 }, 0.4, Enum.EasingStyle.Back)
+			local targetRot = (math.random() * 28) - 14
+			skull.Rotation = targetRot
+			label.Rotation = -targetRot * 0.6
+			tween(skull, { Rotation = 0 }, 0.38, Enum.EasingStyle.Quad)
+			tween(label, { Rotation = 0 }, 0.34, Enum.EasingStyle.Quad)
+			sigil.Rotation = math.random(0, 360)
+		else
+			popup.Visible = false
 		end
-		label.Text = KILL_TEXTS[streak]
-		skull.ImageTransparency = 0
-		label.TextTransparency = 0
-		label.TextStrokeTransparency = 0.05
-		barA.BackgroundTransparency, barB.BackgroundTransparency = 0, 0
-		popup.Visible = true
-		scale.Scale = 2.5
-		tween(scale, { Scale = 1 }, 0.4, Enum.EasingStyle.Back)
-		local targetRot = (math.random() * 28) - 14
-		skull.Rotation = targetRot
-		label.Rotation = -targetRot * 0.6
-		tween(skull, { Rotation = 0 }, 0.38, Enum.EasingStyle.Quad)
-		tween(label, { Rotation = 0 }, 0.34, Enum.EasingStyle.Quad)
-		sigil.Rotation = math.random(0, 360)
 		Hanami._killPopupsFired = (Hanami._killPopupsFired or 0) + 1
 
 		-- sky-split skull on the victim's HEAD: the world-anchored burst the
@@ -5094,7 +5108,7 @@ do
 				bb.Size = UDim2.fromOffset(2, 2)
 				bb.StudsOffset = Vector3.new(0, 1.1, 0)
 				bb.AlwaysOnTop = true
-				bb.MaxDistance = 80
+				bb.MaxDistance = 64
 				local bimg = Instance.new("ImageLabel")
 				bimg.BackgroundTransparency = 1
 				bimg.Image = (Hanami.Assets and Hanami.Assets.kill) or KILL_DECAL
@@ -5122,9 +5136,9 @@ do
 						else
 							s = 1 + 0.08 * math.sin(t * 14)
 						end
-						local px = math.max(2, math.floor(150 * s))
+						local px = math.max(2, math.floor(92 * s))
 						bb.Size = UDim2.fromOffset(px, px)
-						bb.StudsOffset = Vector3.new(0, 1.1 + t * 1.5, 0)
+						bb.StudsOffset = Vector3.new(0, 1.1 + t * 1.0, 0)
 						bimg.Rotation = (bimg.Rotation + 230 * stepDt) % 360
 						if t > 1.25 then
 							bimg.ImageTransparency = clamp((t - 1.25) / 0.6, 0, 1)
@@ -5145,6 +5159,17 @@ do
 			end
 			local now = os.clock()
 			local stepDt = tonumber(dt) or 1/60
+			-- head-anchored: the popup rides the victim's head every frame
+			if Flags.kill_popup_at_head ~= false and currentVictimHead and currentVictimHead.head then
+				pcall(function()
+					local cam2 = workspace and workspace.CurrentCamera
+					if not cam2 then return end
+					local ok, sp, on = pcall(function() return cam2:WorldToViewportPoint(currentVictimHead.head.Position + Vector3.new(0, 0.9, 0)) end)
+					if ok and on and sp and sp.Z > 0 then
+						baseX, baseY = sp.X + currentVictimHead.jx, sp.Y + currentVictimHead.jy
+					end
+				end)
+			end
 			-- spinning sigil + breathing halo
 			pcall(function()
 				sigil.Rotation = (sigil.Rotation + 150 * stepDt) % 360
@@ -5183,22 +5208,23 @@ do
 				scale.Scale = 1.13
 				tween(scale, { Scale = 1 }, 0.13, Enum.EasingStyle.Quad)
 			end
-			-- shake: decaying random offsets from the anchor
+			-- shake: decaying random offsets from the anchor (re-projected every frame)
+			local dx, dy = 0, 0
 			if now < shakeUntil then
 				local decay = (shakeUntil - now) / 0.5
 				local mag = 7 * decay
-				local dx = (math.random() * 2 - 1) * mag
-				local dy = (math.random() * 2 - 1) * mag
-				pcall(function() popup.Position = UDim2.fromOffset(math.floor(baseX + dx), math.floor(baseY + dy)) end)
+				dx = (math.random() * 2 - 1) * mag
+				dy = (math.random() * 2 - 1) * mag
 			elseif shakeUntil ~= 0 then
 				shakeUntil = 0
-				pcall(function() popup.Position = UDim2.fromOffset(math.floor(baseX), math.floor(baseY)) end)
 			end
+			pcall(function() popup.Position = UDim2.fromOffset(math.floor(baseX + dx), math.floor(baseY + dy)) end)
 			-- fade 2 s after the last kill
 			if fadeStart then
 				if now - fadeStart >= 0.4 then
 					popup.Visible = false
 					fadeStart = nil
+					currentVictimHead = nil
 				end
 				return
 			end
@@ -5329,7 +5355,7 @@ do
 			Name = "XCell",
 			Parent = inner,
 			Position = UDim2.fromOffset(2, 0),
-			Size = UDim2.new(0, 34, 1, -2),
+			Size = UDim2.new(0, 46, 1, -2),
 			BackgroundTransparency = 1,
 			ZIndex = 29,
 		})
@@ -5338,7 +5364,7 @@ do
 			Parent = xCell,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.new(0.5, 0, 0.5, 0),
-			Size = UDim2.new(1, -2, 1, -2),
+			Size = UDim2.fromOffset(64, 48),
 			BackgroundTransparency = 1,
 			Image = (Hanami.Assets and Hanami.Assets.hit) or "rbxassetid://4325990965",
 			ScaleType = Enum.ScaleType.Fit,
@@ -5349,8 +5375,8 @@ do
 		-- text row: victim | part | damage (fixed cells, auto-centered by layout)
 		local textRow = new("Frame", {
 			Parent = inner,
-			Position = UDim2.fromOffset(37, 0),
-			Size = UDim2.new(1, -41, 1, 0),
+			Position = UDim2.fromOffset(49, 0),
+			Size = UDim2.new(1, -53, 1, 0),
 			BackgroundTransparency = 1,
 			ZIndex = 29,
 		})
@@ -5801,8 +5827,8 @@ UI.TIPS = {
 	kill_popup_scale = "Size multiplier for the kill popup (0.5x - 2.5x).",
 	kill_popup_x = "Horizontal position of the kill popup, as a percent of the screen width.",
 	kill_popup_y = "Vertical position of the kill popup, as a percent of the screen height.",
-	kill_popup_at_head = "Skull burst appears on the victim's head; the kill popup spawns near it with a random offset.",
-	esp_preview_zoom = "Camera distance in the ESP live preview, in studs (smaller = closer).",
+	kill_popup_at_head = "Kill popup + skull burst appear only on the victim's head (off-screen head = no popup; streak + sound still count).",
+	esp_preview_zoom = "Camera distance in the ESP live preview, in studs (smaller = closer; full-body fit ~7.6 at 45 FOV).",
 	kill_popup_sound = "Play the streak sound on each kill (First Blood ... DEVIOUS!!).",
 	kill_popup_volume = "Kill streak sound volume (1-10).",
 	low_fps_on_minimize = "When unfocused/minimized the embedded HUD crawls to 4 updates per second.",
@@ -5944,7 +5970,8 @@ end
 -- Kept in an IIFE so the main chunk stays under Roblox's 200-local limit;
 -- the API surface hangs off Hanami._Sections.
 Hanami._Sections = (function()
-	local SECTION_REGISTRY = {} -- hostKey -> { key = string, host = Frame, sections = { {title=, outline=} } }
+	local SECTION_REGISTRY = {} -- hostKey -> { key = string, host = Frame, sections = {} }
+	local HOST_ORDER = {}      -- deterministic registration order (for firstVisibleHost)
 
 	local function orderedSectionsForHost(rec)
 		local saved = (Flags and type(Flags.section_order) == "table") and Flags.section_order[rec.key] or nil
@@ -6001,11 +6028,125 @@ Hanami._Sections = (function()
 		if not rec then
 			rec = { key = key, host = host, sections = {} }
 			SECTION_REGISTRY[key] = rec
+			HOST_ORDER[#HOST_ORDER + 1] = rec
 		end
 		local recSection = { title = title, outline = outline }
 		rec.sections[#rec.sections + 1] = recSection
 		pcall(layoutHost, rec)
 		return rec, recSection
+	end
+
+	-- a host is only droppable while its page chain is visible; hidden pages
+	-- used to eat sections mid-drag (the old hit-test ignored Visible)
+	local function hostIsShown(host)
+		local cur = host
+		while cur do
+			local ok, v = pcall(function() return cur.Visible end)
+			if ok and v == false then return false end
+			local okP, parent = pcall(function() return cur.Parent end)
+			if not okP then return false end
+			cur = parent
+		end
+		return true
+	end
+
+	local function friendlyHostKey(key)
+		if not key then return "an unknown spot" end
+		local page = key:match("^page:(.+)$")
+		if page then return page .. " tab" end
+		local tab, side = key:match("^(.*):([LR])$")
+		if tab then
+			return tab .. " tab (" .. (side == "L" and "left" or "right") .. " column)"
+		end
+		return key
+	end
+
+	local function firstVisibleHost()
+		for _, rec in ipairs(HOST_ORDER) do
+			if hostIsShown(rec.host) then return rec end
+		end
+		return nil
+	end
+
+	-- re-seat the dragged record within a host by pointer height (midpoint rule)
+	local function reseatInHost(d, target, pointerY)
+		local others = {}
+		for _, s in ipairs(target.sections) do
+			if s ~= d.record then others[#others + 1] = s end
+		end
+		table.sort(others, function(a, b) return a.outline.LayoutOrder < b.outline.LayoutOrder end)
+		local idx = 1
+		for _, s in ipairs(others) do
+			local ap, asz = s.outline.AbsolutePosition, s.outline.AbsoluteSize
+			if pointerY > ap.Y + asz.Y * 0.5 then idx = idx + 1 end
+		end
+		table.insert(others, idx, d.record)
+		for i, s in ipairs(others) do
+			s.outline.LayoutOrder = i
+		end
+		d.dropIndex = idx
+	end
+
+	-- detach from its host and float it over the GUI (used when the page is
+	-- about to hide mid-drag, i.e. the user hovers a tab button)
+	local function toGhost(d, px, py)
+		local outline = d.record.outline
+		d.ghost = true
+		local grabDX = px - outline.AbsolutePosition.X
+		local grabDY = py - outline.AbsolutePosition.Y
+		d.grabDX, d.grabDY = grabDX, grabDY
+		local old = d.rec
+		if old then
+			for i, s in ipairs(old.sections) do
+				if s == d.record then table.remove(old.sections, i) break end
+			end
+			d.rec = nil
+			pcall(layoutHost, old)
+			pcall(persistHost, old)
+			d.affected[old.key] = old
+		end
+		pcall(function()
+			outline.Parent = screenGui
+			outline.AnchorPoint = Vector2.new(0, 0)
+			local w = outline.AbsoluteSize.X
+			outline.Size = UDim2.fromOffset(math.floor(w), 1)
+			outline.AutomaticSize = Enum.AutomaticSize.Y
+			outline.Position = UDim2.fromOffset(math.floor(px - grabDX), math.floor(py - grabDY))
+			outline.ZIndex = 60
+		end)
+	end
+
+	-- dock a ghosted outline into a host at the pointer position
+	local function dockGhost(d, target, pointerY)
+		local outline = d.record.outline
+		pcall(function()
+			outline.AnchorPoint = Vector2.new(0, 0)
+			outline.Size = UDim2.new(1, 0, 0, 0)
+			outline.AutomaticSize = Enum.AutomaticSize.Y
+			outline.Position = UDim2.new()
+			outline.ZIndex = 1
+		end)
+		outline.Parent = target.host
+		target.sections[#target.sections + 1] = d.record
+		d.rec = target
+		d.ghost = false
+		d.affected[target.key] = target
+		reseatInHost(d, target, pointerY or math.huge)
+	end
+
+	local function moveToHost(d, target, pointerY)
+		local old = d.rec
+		pcall(function() d.record.outline.Parent = target.host end)
+		for i, s in ipairs(old.sections) do
+			if s == d.record then table.remove(old.sections, i) break end
+		end
+		target.sections[#target.sections + 1] = d.record
+		d.rec = target
+		d.affected[old.key] = old
+		d.affected[target.key] = target
+		pcall(layoutHost, old)
+		pcall(persistHost, old)
+		reseatInHost(d, target, pointerY)
 	end
 
 	-- drag state: one section at a time, mouse or touch
@@ -6015,43 +6156,65 @@ Hanami._Sections = (function()
 		if not d then return end
 		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
 		local px, py = input.Position.X, input.Position.Y
-		-- pick the host under the pointer (any page or column); else stay put
-		local target = d.rec
-		for _, rec in pairs(SECTION_REGISTRY) do
-			local ok, ap, asz = pcall(function() return rec.host.AbsolutePosition, rec.host.AbsoluteSize end)
-			if ok and ap and asz then
-				if px >= ap.X - 12 and px <= ap.X + asz.X + 12 and py >= ap.Y - 24 and py <= ap.Y + asz.Y + 24 then
-					target = rec
-					break
+		d.lastPointerX, d.lastPointerY = px, py
+
+		-- 1) hovering a sidebar tab for ~0.45 s switches to it mid-drag
+		local hoveredTab = nil
+		local tabs = Hanami._Tabs
+		if tabs and type(tabs.sides) == "table" then
+			for name, refs in pairs(tabs.sides) do
+				local ok, ap, asz = pcall(function() return refs.cell.AbsolutePosition, refs.cell.AbsoluteSize end)
+				if ok and ap and asz then
+					if px >= ap.X - 4 and px <= ap.X + asz.X + 4 and py >= ap.Y - 2 and py <= ap.Y + asz.Y + 2 then
+						hoveredTab = name
+						break
+					end
 				end
 			end
 		end
-		if target ~= d.rec then
-			local old = d.rec
-			pcall(function() d.record.outline.Parent = target.host end)
-			for i, s in ipairs(old.sections) do
-				if s == d.record then table.remove(old.sections, i) break end
+		if hoveredTab then
+			if d.tabHover and d.tabHover.name == hoveredTab then
+				if os.clock() - d.tabHover.since > 0.45 then
+					if not d.ghost then toGhost(d, px, py) end
+					if tabs and type(tabs.select) == "function" then pcall(tabs.select, hoveredTab) end
+					d.tabHover = { name = hoveredTab, since = math.huge }
+				end
+			else
+				d.tabHover = { name = hoveredTab, since = os.clock() }
 			end
-			target.sections[#target.sections + 1] = d.record
-			d.rec = target
-			d.affected[old.key] = old
-			d.affected[target.key] = target
-			pcall(layoutHost, old)
+		else
+			d.tabHover = nil
 		end
-		-- re-seat the dragged section by pointer height (midpoint rule)
-		local others = {}
-		for _, s in ipairs(target.sections) do
-			if s ~= d.record then others[#others + 1] = s end
+
+		-- 2) ghost floats above everything
+		if d.ghost then
+			pcall(function()
+				d.record.outline.Position = UDim2.fromOffset(math.floor(px - d.grabDX), math.floor(py - d.grabDY))
+			end)
 		end
-		table.sort(others, function(a, b) return a.outline.LayoutOrder < b.outline.LayoutOrder end)
-		local idx = 1
-		for _, s in ipairs(others) do
-			local ap, asz = s.outline.AbsolutePosition, s.outline.AbsoluteSize
-			if py > ap.Y + asz.Y * 0.5 then idx = idx + 1 end
+
+		-- 3) host under the pointer, visible hosts only
+		local target = nil
+		for _, rec in ipairs(HOST_ORDER) do
+			if hostIsShown(rec.host) then
+				local ok, ap, asz = pcall(function() return rec.host.AbsolutePosition, rec.host.AbsoluteSize end)
+				if ok and ap and asz then
+					if px >= ap.X - 12 and px <= ap.X + asz.X + 12 and py >= ap.Y - 24 and py <= ap.Y + asz.Y + 24 then
+						target = rec
+						break
+					end
+				end
+			end
 		end
-		table.insert(others, idx, d.record)
-		for i, s in ipairs(others) do
-			s.outline.LayoutOrder = i
+		if target then
+			if d.ghost then
+				dockGhost(d, target, py)
+			elseif d.rec and target ~= d.rec then
+				moveToHost(d, target, py)
+			elseif d.rec then
+				reseatInHost(d, target, py)
+			end
+			d.lastHost = target
 		end
 	end))
 	trackConnection(UserInputService.InputEnded:Connect(function(input)
@@ -6059,13 +6222,35 @@ Hanami._Sections = (function()
 		if not d then return end
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
 		sectionDrag = nil
-		pcall(function() d.record.outline.BackgroundColor3 = OUTLINE end)
+		local outline = d.record.outline
+		pcall(function() outline.BackgroundColor3 = OUTLINE end)
+		-- ghost released over nothing: land in the first visible host
+		if d.ghost or not d.rec then
+			local target = d.lastHost
+			if not target or not hostIsShown(target.host) then
+				target = firstVisibleHost()
+			end
+			if target then
+				dockGhost(d, target, d.lastPointerY or math.huge)
+			elseif d.ghostFrom then
+				dockGhost(d, d.ghostFrom, math.huge)
+			end
+		end
 		for _, rec in pairs(d.affected) do
 			pcall(persistHost, rec)
 		end
-		pcall(persistHost, d.rec)
+		if d.rec then
+			pcall(persistHost, d.rec)
+		end
+		local landedKey = d.rec and d.rec.key or nil
+		local landed = friendlyHostKey(landedKey)
+		local moved = landedKey ~= d.startHostKey or outline.LayoutOrder ~= d.startIndex
 		pcall(function()
-			Hanami.Notify("Layout", "Section order updated — save a config to keep it.", 2.5)
+			if moved then
+				Hanami.Notify("Layout", "Moved '" .. tostring(d.record.title) .. "' to " .. landed .. " — save a config to keep it.", 3)
+			else
+				Hanami.Notify("Layout", "'" .. tostring(d.record.title) .. "' is in " .. landed .. ".", 2)
+			end
 		end)
 	end))
 	-- a config load/apply re-runs every sync, so the saved layout comes back
@@ -6076,8 +6261,30 @@ Hanami._Sections = (function()
 	return {
 		register = registerSection,
 		apply = applySectionOrder,
-		beginDrag = function(rec, recSection, outline)
-			sectionDrag = { rec = rec, record = recSection, affected = {} }
+		beginDrag = function(rec, recSection, outline, pointer)
+			local d = {
+				rec = rec,
+				record = recSection,
+				affected = {},
+				lastHost = rec,
+				ghostFrom = rec,
+				ghost = false,
+				startHostKey = rec and rec.key or nil,
+				startIndex = outline and outline.LayoutOrder or nil,
+				lastPointerX = pointer and pointer.X or 0,
+				lastPointerY = pointer and pointer.Y or 0,
+				grabDX = 0,
+				grabDY = 0,
+				tabHover = nil,
+				dropIndex = nil,
+			}
+			if pointer then
+				pcall(function()
+					d.grabDX = pointer.X - outline.AbsolutePosition.X
+					d.grabDY = pointer.Y - outline.AbsolutePosition.Y
+				end)
+			end
+			sectionDrag = d
 			pcall(function() outline.BackgroundColor3 = Color3.fromRGB(46, 40, 58) end)
 		end,
 	}
@@ -6153,7 +6360,7 @@ local function makeSection(host, title)
 	})
 	grip.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			pcall(Hanami._Sections.beginDrag, rec, recSection, outline)
+			pcall(Hanami._Sections.beginDrag, rec, recSection, outline, input.Position)
 		end
 	end)
 	local minGlyph = new("TextButton", {
@@ -6933,7 +7140,7 @@ do
 	makeButton(killpopup, "Test kill popup", function()
 		if Hanami.KillPopup then Hanami.KillPopup(true) end
 	end)
-	makeLabel(killpopup, "Skull burst blows up on the victim's head + fraktur kill streak pops near your FOV with a random offset: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL -> PENTA KILL -> DEVIOUSS!!, then resets. Players and range dummies only — never NPCs. Fades 2s after your last kill. X/Y sliders only apply when head spawn is off. Sounds: First Blood, Double, Triple, Multi, Devious!!.")
+	makeLabel(killpopup, "Skull burst blows up on the victim's head + the fraktur kill streak rides the head with a random offset — 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL -> PENTA KILL -> DEVIOUSS!!, then resets. Players and range dummies only — never NPCs. If the head isn't on screen the popup stays hidden (streak + sound still land). Fades 2s after your last kill. X/Y sliders only apply when head spawn is off. Sounds: First Blood, Double, Triple, Multi, Devious!!.")
 
 end
 
@@ -7179,7 +7386,7 @@ do
 		local pvCam = Instance.new("Camera")
 		pvCam.Name = "PreviewCamera"
 		pcall(function() pvCam.CameraType = Enum.CameraType.Scriptable end)
-		pvCam.FieldOfView = 40
+		pvCam.FieldOfView = 45
 		pvCam.Parent = viewport
 		viewport.CurrentCamera = pvCam
 
@@ -7202,6 +7409,22 @@ do
 				Visible = false, ZIndex = 4,
 			})
 		end
+
+		-- loading / failure status shown inside the panel until the rig renders
+		local previewStatus = new("TextLabel", {
+			Parent = overlay,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.new(1, -20, 0, 16),
+			BackgroundTransparency = 1,
+			Text = "LOADING PREVIEW...",
+			TextColor3 = TEXT_FAINT,
+			FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Visible = true,
+			ZIndex = 5,
+		})
 
 		-- bounding box: wash + UIStroke frame; corners are children (scale sizes)
 		-- so both modes share one positioned frame, like the in-game cells
@@ -7357,6 +7580,7 @@ do
 		if not rig then
 			-- web call blocked/failed: construct a classic dummy in code so the
 			-- preview always renders something instead of an empty panel
+			warn("[OV-X] ESP preview: could not build your character model — using a fallback dummy")
 			pcall(function()
 				local m = Instance.new("Model")
 				m.Name = "HanamiPreviewRig"
@@ -7427,6 +7651,7 @@ do
 		-- ===== tick: orbit camera, sim HP, project rig → 2D overlay =====
 		local pvAngle = 0.8
 		local pvClock = 0
+		local previewT0 = os.clock()
 		local function tick(dt)
 			-- menu closed: the frame doesn't render anyway — skip ALL work
 			-- (orbit writes + footer text + projection). menu open: 30 Hz.
@@ -7441,7 +7666,7 @@ do
 			if pvAbs.X < 8 then return end -- panel collapsed
 			pvAngle = pvAngle + dv * 0.35
 			local target = Vector3.new(0, 2.7, 0)
-			local radius = clamp(tonumber(Flags.esp_preview_zoom) or 5.2, 3, 10)
+			local radius = clamp(tonumber(Flags.esp_preview_zoom) or 7.6, 4, 12)
 			local camY = target.Y + 1.1 + math.sin(os.clock() * 0.6) * 0.2
 			pvCam.CFrame = CFrame.lookAt(
 				Vector3.new(math.cos(pvAngle) * radius, camY, math.sin(pvAngle) * radius),
@@ -7455,7 +7680,17 @@ do
 				return
 			end
 			masterOffTag.Visible = false
-			if not rig then setPvVisible(false) return end
+			if not rig then
+				if os.clock() - (previewT0 or 0) > 5 then
+					pcall(function()
+						previewStatus.Text = "PREVIEW UNAVAILABLE"
+						previewStatus.Visible = true
+					end)
+				end
+				setPvVisible(false)
+				return
+			end
+			pcall(function() previewStatus.Visible = false end)
 			local head = rig:FindFirstChild("Head")
 			local root = rig:FindFirstChild("HumanoidRootPart")
 			if not (head and root) then setPvVisible(false) return end
@@ -7624,7 +7859,7 @@ do
 		-- live render loop (RenderStepped, like the rest of the HUD)
 		trackConnection(RunService.RenderStepped:Connect(tick))
 	end
-	makeSlider(previewSec, "Preview zoom", "esp_preview_zoom", 3, 10, 0.1, " studs")
+	makeSlider(previewSec, "Preview zoom", "esp_preview_zoom", 4, 12, 0.1, " studs")
 
 	local s2 = makeSection(colR, "Render")
 	makeToggle(s2, "Distance", "esp_distance")
@@ -9512,6 +9747,15 @@ end
 		end
 	end
 end
+
+-- drag-to-reorder reaches the tab bar through this hook (locals declared
+-- earlier would not be visible to the drag IIFE's lexical scope)
+Hanami._Tabs = {
+	sides = sideButtons,
+	select = selectTab,
+	getCurrent = function() return currentTab end,
+}
+
 
 -- ============ theme / font engine ============
 local function applyFont(name)
