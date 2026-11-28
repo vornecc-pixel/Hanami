@@ -613,6 +613,8 @@ local DEFAULTS = {
 	kill_popup_scale = 1.0,
 	kill_popup_x = 50,     -- % of screen width (0 = left edge, 100 = right edge)
 	kill_popup_y = 30,     -- % of screen height (0 = top edge, 100 = bottom edge)
+	kill_popup_sound = true,
+	kill_popup_volume = 10,
 	low_fps_on_minimize = true,  -- window unfocused/minimized: HUD crawls to 4 Hz
 	hud_card_pos = "",   -- Target Info panel drag rest position (scale,offX,scale,offY)
 	hud_staff_pos = "",  -- Staff panel drag rest position
@@ -4757,6 +4759,34 @@ do
 	local KILL_BOX_W, KILL_BOX_H = 360, 120
 	local GAP_BEFORE_RESET = 2.0
 	local FADE_AFTER = 2.0
+	-- streak sounds (user-supplied asset ids): 1 first blood, 2 double kill,
+	-- 3 triple kill, 4 multi/monster kill, 5 penta kill, 6 devious!! The
+	-- asset for 3/4/5 is the same id the user supplied for all three.
+	local KILL_SOUNDS = {
+		[1] = "rbxassetid://93254093525275",   -- First Blood
+		[2] = "rbxassetid://116907610084760",  -- Double Kill
+		[3] = "rbxassetid://119830932835553",  -- Triple Kill
+		[4] = "rbxassetid://119830932835553",  -- Multi / Monster Kill
+		[5] = "rbxassetid://119830932835553",  -- Penta Kill
+		[6] = "rbxassetid://111246371044303",  -- DEVIOUS!! / Godlike
+	}
+	local function playKillSound(streakIndex)
+		if Flags.kill_popup_sound ~= true then return end
+		local asset = KILL_SOUNDS[streakIndex]
+		if not asset then return end
+		pcall(function()
+			local snd = Instance.new("Sound")
+			snd.SoundId = asset
+			snd.Volume = (tonumber(Flags.kill_popup_volume) or 10) / 10
+			local cam = workspace and workspace.CurrentCamera
+			snd.Parent = cam or LocalPlayer
+			snd:Play()
+			local okEnded = pcall(function() snd.Ended:Once(function() pcall(function() snd:Destroy() end) end) end)
+			if not okEnded then
+				task.delay(6, function() pcall(function() snd:Destroy() end) end)
+			end
+		end)
+	end
 
 	local popup = new("Frame", {
 		Name = "KillPopup",
@@ -4848,6 +4878,7 @@ do
 		lastKillAt = now
 		streak = streak + 1
 		if streak > #KILL_TEXTS then streak = 1 end -- Devious is the end; it resets
+		playKillSound(streak)
 		hideAt = now + FADE_AFTER
 		fadeStart = nil
 		applyKillPopupLayout()
@@ -5436,6 +5467,8 @@ UI.TIPS = {
 	kill_popup_scale = "Size multiplier for the kill popup (0.5x - 2.5x).",
 	kill_popup_x = "Horizontal position of the kill popup, as a percent of the screen width.",
 	kill_popup_y = "Vertical position of the kill popup, as a percent of the screen height.",
+	kill_popup_sound = "Play the streak sound on each kill (First Blood ... DEVIOUS!!).",
+	kill_popup_volume = "Kill streak sound volume (1-10).",
 	low_fps_on_minimize = "When unfocused/minimized the embedded HUD crawls to 4 updates per second.",
 	ui_width = "Menu window width in pixels.",
 	ui_height = "Menu window height in pixels.",
@@ -6390,10 +6423,12 @@ do
 	makeSlider(killpopup, "Popup size", "kill_popup_scale", 0.5, 2.5, 0.1, "x")
 	makeSlider(killpopup, "Popup X position", "kill_popup_x", 0, 100, 1, "%")
 	makeSlider(killpopup, "Popup Y position", "kill_popup_y", 0, 100, 1, "%")
+	makeToggle(killpopup, "Streak sounds", "kill_popup_sound")
+	makeSlider(killpopup, "Sound volume", "kill_popup_volume", 1, 10, 1, "")
 	makeButton(killpopup, "Test kill popup", function()
 		if Hanami.KillPopup then Hanami.KillPopup(true) end
 	end)
-	makeLabel(killpopup, "Shows the skull decal (16780435391) with your kill streak: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL -> PENTA KILL -> DEVIOUSS!!, then resets. Players and range dummies only — never NPCs. Re-pops on every kill; fades 2s after your last kill. Adjust where it appears and how large it is above.")
+	makeLabel(killpopup, "Shows the skull decal (16780435391) with your kill streak: 1 X KILL! -> 2 X DOUBLE-KILL! -> TRIPLE KILL! -> MULTI-KILL -> PENTA KILL -> DEVIOUSS!!, then resets. Players and range dummies only — never NPCs. Re-pops on every kill; fades 2s after your last kill. Sounds: First Blood, Double, Triple, Multi/Penta (same asset), Devious!! — adjust where it appears, how large it is and the volume above.")
 
 end
 
