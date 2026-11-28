@@ -359,7 +359,7 @@ screenGui.Name = "HanamiMenu"
 screenGui.ResetOnSpawn = false
 screenGui.IgnoreGuiInset = true
 screenGui.DisplayOrder = 999
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 screenGui.Parent = guiParent
 
 -- ============ window chrome ============
@@ -983,6 +983,7 @@ local function makeSlider(parent, labelText, flagName, min, max, step, suffix)
 end
 
 -- dropdown row: label left, 12px-outline gradient box right with caret image
+local openDropdownClose = nil -- only one dropdown list open at a time
 local function makeDropdown(parent, labelText, flagName, options)
 	local row = baseRow(parent, 24)
 	row.ClipsDescendants = false
@@ -1053,7 +1054,7 @@ local function makeDropdown(parent, labelText, flagName, options)
 		BackgroundColor3 = OUTLINE,
 		BorderSizePixel = 0,
 		Visible = false,
-		ZIndex = 10,
+		ZIndex = 45,
 	})
 	new("UIListLayout", {
 		Parent = list,
@@ -1083,7 +1084,7 @@ local function makeDropdown(parent, labelText, flagName, options)
 			Text = "",
 			AutoButtonColor = false,
 			LayoutOrder = index,
-			ZIndex = 10,
+			ZIndex = 45,
 		})
 		gradientV(opt, BTN_TOP, BTN_BOTTOM)
 		new("TextLabel", {
@@ -1096,7 +1097,7 @@ local function makeDropdown(parent, labelText, flagName, options)
 			FontFace = pfont(Enum.FontWeight.Regular),
 			TextSize = 12,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 10,
+			ZIndex = 45,
 		})
 		opt.MouseEnter:Connect(function() tween(opt, { BackgroundColor3 = ACCENT_SOFT }, 0.1) end)
 		opt.MouseLeave:Connect(function() tween(opt, { BackgroundColor3 = BTN_BOTTOM }, 0.1) end)
@@ -1109,7 +1110,11 @@ local function makeDropdown(parent, labelText, flagName, options)
 
 	local listOpen = false
 	local function setListVisible(open)
+		if open and openDropdownClose and openDropdownClose ~= nil then
+			openDropdownClose(false)
+		end
 		listOpen = open
+		openDropdownClose = open and setListVisible or nil
 		if open then
 			list.Visible = true
 			list.Size = UDim2.new(1, 0, 0, 4)
