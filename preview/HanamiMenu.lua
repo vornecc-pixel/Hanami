@@ -913,7 +913,6 @@ function Hanami.Notify(title, text, duration)
 	end)
 end
 
-local unloadedHintRef -- forward: assigned when the overlay is built
 
 -- ============ window visibility animation ============
 local function showWindow()
@@ -928,91 +927,285 @@ local function hideWindow()
 	end)
 end
 
--- ============ unloaded overlay (full-screen fade + reload screen) ============
+-- ============ unloaded overlay (red/black farewell: animated logo + the quote) ============
 local unloaded = false
+
+-- blood gradient: bright red -> blood -> near-black (logo + quote)
+local function makeBloodGradient(instance, rotation)
+	local grad = new("UIGradient", {
+		Parent = instance,
+		Rotation = rotation or 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 82, 82)),
+			ColorSequenceKeypoint.new(0.32, Color3.fromRGB(214, 36, 36)),
+			ColorSequenceKeypoint.new(0.68, Color3.fromRGB(122, 13, 13)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 3, 3)),
+		}),
+		Offset = Vector2.new(0, 0),
+	})
+	ovGradients[#ovGradients + 1] = grad
+	return grad
+end
+
+-- farewell logo: ringed OV-X mark over a red halo — rotating gradient ring,
+-- orbiting tick reticle, stitched X, hot core. All motion is engine-side.
+local unloadedRingSpin, unloadedTickSpin
+local function makeRedLogo(parent, size, zindex)
+	local logo = new("Frame", {
+		Name = "OVXFarewell",
+		Parent = parent,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, -104),
+		Size = UDim2.fromOffset(size, size),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = zindex,
+	})
+	local logoScale = new("UIScale", { Parent = logo, Scale = 0.55 })
+	-- ambient red halo discs (code-built, no assets)
+	for _, spec in ipairs({ { 1.55, Color3.fromRGB(38, 4, 4), 0.67 }, { 1.28, Color3.fromRGB(66, 7, 7), 0.63 }, { 1.08, Color3.fromRGB(102, 11, 11), 0.59 } }) do
+		local disc = new("Frame", {
+			Parent = logo,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 0),
+			Size = UDim2.fromOffset(size * spec[1], size * spec[1]),
+			BackgroundColor3 = spec[2],
+			BackgroundTransparency = spec[3],
+			BorderSizePixel = 0,
+			ZIndex = zindex,
+		})
+		new("UICorner", { Parent = disc, CornerRadius = UDim.new(1, 0) })
+	end
+	-- orbiting tick reticle: 4 studs slowly circling the mark
+	local ticks = new("Frame", {
+		Parent = logo,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.fromOffset(size * 1.24, size * 1.24),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = zindex + 1,
+	})
+	for _, spec in ipairs({ { 0.5, 0 }, { 1, 0.5 }, { 0.5, 1 }, { 0, 0.5 } }) do
+		local stud = new("Frame", {
+			Parent = ticks,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(spec[1], 0, spec[2], 0),
+			Size = UDim2.fromOffset(5, 5),
+			Rotation = 45,
+			BackgroundColor3 = Color3.fromRGB(255, 96, 96),
+			BackgroundTransparency = 0.15,
+			BorderSizePixel = 0,
+			ZIndex = zindex + 1,
+		})
+		new("UICorner", { Parent = stud, CornerRadius = UDim.new(0, 1) })
+	end
+	-- main ring with a slowly circling red gradient
+	local ring = new("Frame", {
+		Parent = logo,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = zindex + 1,
+	})
+	new("UICorner", { Parent = ring, CornerRadius = UDim.new(1, 0) })
+	local ringStroke = new("UIStroke", {
+		Parent = ring,
+		Color = Color3.fromRGB(255, 255, 255),
+		Thickness = math.max(2.5, size * 0.035),
+	})
+	local ringGrad = makeBloodGradient(ringStroke, 0)
+	-- inner + outer hairlines
+	local hairIn = new("Frame", {
+		Parent = logo,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.fromOffset(size * 0.74, size * 0.74),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = zindex + 1,
+	})
+	new("UICorner", { Parent = hairIn, CornerRadius = UDim.new(1, 0) })
+	new("UIStroke", { Parent = hairIn, Color = Color3.fromRGB(255, 96, 96), Thickness = 1.25, Transparency = 0.35 })
+	local hairOut = new("Frame", {
+		Parent = logo,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.fromOffset(size * 1.13, size * 1.13),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = zindex + 1,
+	})
+	new("UICorner", { Parent = hairOut, CornerRadius = UDim.new(1, 0) })
+	new("UIStroke", { Parent = hairOut, Color = Color3.fromRGB(122, 14, 14), Thickness = 1, Transparency = 0.2 })
+	-- stitched X: bright main diagonal, dark counter, fading tips
+	local function bar(rot, len, thick, xScale, yScale, perp)
+		local rad = math.rad(rot)
+		local nx, ny = -math.sin(rad), math.cos(rad)
+		local b = new("Frame", {
+			Parent = logo,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5 + (xScale or 0), nx * (perp or 0), 0.5 + (yScale or 0), ny * (perp or 0)),
+			Size = UDim2.fromOffset(len, math.max(2, thick)),
+			Rotation = rot,
+			BackgroundColor3 = Color3.fromRGB(214, 44, 44),
+			BorderSizePixel = 0,
+			ZIndex = zindex + 2,
+		})
+		makeBloodGradient(b, 0)
+		return b
+	end
+	local gap = size * 0.08
+	for _, off in ipairs({ -gap, 0, gap }) do
+		bar(45, size * 0.72, size * 0.034, 0.028, 0.028, off) -- main diagonal
+	end
+	for _, off in ipairs({ -gap, 0, gap }) do
+		bar(-45, size * 0.54, size * 0.028, 0, 0, off) -- counter diagonal
+	end
+	bar(-45, size * 0.16, size * 0.028, 0.3, -0.3, 0) -- detached notch
+	-- focal eye: bright ring + hot core
+	local focal = new("Frame", {
+		Parent = logo,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.fromOffset(size * 0.19, size * 0.19),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ZIndex = zindex + 2,
+	})
+	new("UICorner", { Parent = focal, CornerRadius = UDim.new(1, 0) })
+	new("UIStroke", { Parent = focal, Color = Color3.fromRGB(255, 118, 118), Thickness = math.max(1.5, size * 0.017) })
+	local core = new("Frame", {
+		Parent = focal,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.fromOffset(size * 0.055, size * 0.055),
+		BackgroundColor3 = Color3.fromRGB(255, 128, 128),
+		BorderSizePixel = 0,
+		ZIndex = zindex + 2,
+	})
+	new("UICorner", { Parent = core, CornerRadius = UDim.new(1, 0) })
+	pcall(function()
+		unloadedRingSpin = TweenService:Create(ringGrad, TweenInfo.new(9, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), { Rotation = 360 })
+		unloadedTickSpin = TweenService:Create(ticks, TweenInfo.new(15, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), { Rotation = 360 })
+	end)
+	return logo, logoScale
+end
+
 local unloadedGui = new("Frame", {
 	Name = "Unloaded",
 	Parent = screenGui,
 	Size = UDim2.fromScale(1, 1),
-	BackgroundColor3 = Color3.fromRGB(6, 6, 6),
+	BackgroundColor3 = Color3.fromRGB(9, 4, 4),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
 	ZIndex = 50,
 	Active = true,
 })
-new("ImageLabel", { -- faint dot-grid behind the wordmark
+new("ImageLabel", { -- faint red dot-grid
 	Name = "Pattern",
 	Parent = unloadedGui,
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
 	Image = PATTERN,
-	ImageColor3 = Color3.fromRGB(16, 16, 16),
-	ImageTransparency = 0.15,
+	ImageColor3 = Color3.fromRGB(34, 10, 10),
+	ImageTransparency = 0.1,
 	ScaleType = Enum.ScaleType.Tile,
 	TileSize = UDim2.fromOffset(8, 8),
 	BorderSizePixel = 0,
 	ZIndex = 50,
 })
-do
-	local unloadedLogo = makeLogo(unloadedGui, 84, 51)
-	unloadedLogo.AnchorPoint = Vector2.new(0.5, 0.5)
-	unloadedLogo.Position = UDim2.new(0.5, 0, 0.5, -74)
+-- layered red vignette (halo stack, strongest behind the quote)
+for _, spec in ipairs({ { 720, Color3.fromRGB(22, 3, 3), 0.73 }, { 540, Color3.fromRGB(36, 4, 4), 0.71 }, { 360, Color3.fromRGB(56, 6, 6), 0.69 } }) do
+	local disc = new("Frame", {
+		Parent = unloadedGui,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.44, 0),
+		Size = UDim2.fromOffset(spec[1], spec[1]),
+		BackgroundColor3 = spec[2],
+		BackgroundTransparency = spec[3],
+		BorderSizePixel = 0,
+		ZIndex = 50,
+	})
+	new("UICorner", { Parent = disc, CornerRadius = UDim.new(1, 0) })
 end
-new("TextLabel", { -- kicker
+local unloadedLogo, unloadedLogoScale = makeRedLogo(unloadedGui, 150, 51)
+local unloadedKicker = new("TextLabel", { -- OV-X kicker
 	Parent = unloadedGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, -16),
-	Size = UDim2.fromOffset(300, 14),
+	Position = UDim2.new(0.5, 0, 0.5, -14),
+	Size = UDim2.fromOffset(300, 16),
 	BackgroundTransparency = 1,
 	Text = "O V - X",
-	TextColor3 = Color3.fromRGB(120, 120, 120),
+	TextColor3 = Color3.fromRGB(226, 92, 92),
+	TextTransparency = 1,
 	FontFace = Font.new("rbxasset://fonts/families/RobotoMono.json", Enum.FontWeight.Bold),
-	TextSize = 12,
+	TextSize = 13,
 	TextXAlignment = Enum.TextXAlignment.Center,
-	ZIndex = 51,
+	ZIndex = 52,
 })
-local unloadedWordmark = new("TextLabel", {
+-- the quote: red halo copy behind a vertical red -> black gradient fill
+local unloadedQuoteGlow = new("TextLabel", {
 	Parent = unloadedGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 22),
-	Size = UDim2.fromOffset(620, 54),
+	Position = UDim2.new(0.5, 0, 0.5, 30),
+	Size = UDim2.fromOffset(940, 60),
 	BackgroundTransparency = 1,
-	Text = "| OverTonight |",
+	Text = "We don't dominate, We already won.",
+	TextColor3 = Color3.fromRGB(255, 46, 46),
+	TextTransparency = 1,
+	FontFace = zfont(Enum.FontWeight.Bold),
+	TextSize = 34,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	ZIndex = 51,
+	TextStrokeColor3 = Color3.fromRGB(140, 10, 10),
+	TextStrokeTransparency = 0,
+})
+local unloadedQuote = new("TextLabel", {
+	Parent = unloadedGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 30),
+	Size = UDim2.fromOffset(940, 60),
+	BackgroundTransparency = 1,
+	Text = "",
 	TextColor3 = Color3.fromRGB(255, 255, 255),
 	FontFace = zfont(Enum.FontWeight.Bold),
-	TextSize = 42,
+	TextSize = 34,
 	TextXAlignment = Enum.TextXAlignment.Center,
-	ZIndex = 51,
+	ZIndex = 52,
+	TextStrokeColor3 = Color3.fromRGB(18, 2, 2),
+	TextStrokeTransparency = 0.3,
 })
-makeOvGradient(unloadedWordmark, 0)
-new("TextLabel", { -- terminal flavor line
+makeBloodGradient(unloadedQuote, 90) -- top bright red -> bottom near-black
+local unloadedTerminal = new("TextLabel", { -- terminal flavor line
 	Parent = unloadedGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 58),
+	Position = UDim2.new(0.5, 0, 0.5, 76),
 	Size = UDim2.fromOffset(560, 16),
 	BackgroundTransparency = 1,
 	Text = "root@overtonight ~# ui_terminated — gg ez",
-	TextColor3 = Color3.fromRGB(124, 252, 103),
+	TextColor3 = Color3.fromRGB(168, 74, 74),
+	TextTransparency = 1,
 	FontFace = Font.new("rbxasset://fonts/families/RobotoMono.json", Enum.FontWeight.Regular),
 	TextSize = 12,
 	TextXAlignment = Enum.TextXAlignment.Center,
-	ZIndex = 51,
+	ZIndex = 52,
 })
-local unloadedHint = new("TextLabel", {
+local unloadedFooter = new("TextLabel", {
 	Parent = unloadedGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 92),
+	Position = UDim2.new(0.5, 0, 0.5, 112),
 	Size = UDim2.fromOffset(460, 18),
 	BackgroundTransparency = 1,
 	Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD",
-	TextColor3 = Color3.fromRGB(109, 109, 109),
+	TextColor3 = Color3.fromRGB(135, 76, 76),
+	TextTransparency = 1,
 	FontFace = pfont(Enum.FontWeight.Bold),
 	TextSize = 12,
 	TextXAlignment = Enum.TextXAlignment.Center,
-	ZIndex = 51,
+	ZIndex = 52,
 })
-unloadedHintRef = unloadedHint
 
 -- true teardown: fade to a farewell screen, kill every service connection,
 -- then destroy the whole GUI tree. Re-running the loader script is the only
@@ -1027,11 +1220,45 @@ local function showUnloaded()
 		end)
 	end
 	unloaded = true
-	unloadedHintRef.Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD"
 	unloadedGui.Visible = true
-	tween(unloadedGui, { BackgroundTransparency = 0.45 }, 0.25)
+	tween(unloadedGui, { BackgroundTransparency = 0.42 }, 0.3)
 	hideWindow()
-	task.delay(2.5, function()
+	-- farewell choreography: logo pops in, the quote types itself, then the UI dies
+	task.delay(0.12, function()
+		tween(unloadedLogoScale, { Scale = 1 }, 0.6, Enum.EasingStyle.Back)
+		tween(unloadedKicker, { TextTransparency = 0 }, 0.5)
+		pcall(function()
+			if unloadedRingSpin then
+				unloadedRingSpin:Play()
+			end
+			if unloadedTickSpin then
+				unloadedTickSpin:Play()
+			end
+		end)
+	end)
+	task.delay(0.55, function()
+		local full = "We don't dominate, We already won."
+		for i = 1, #full do
+			if not lifecycle.alive then
+				return
+			end
+			unloadedQuote.Text = full:sub(1, i) .. "▌"
+			task.wait(0.032)
+		end
+		unloadedQuote.Text = full
+		tween(unloadedQuoteGlow, { TextTransparency = 0.72 }, 0.4)
+		tween(unloadedTerminal, { TextTransparency = 0 }, 0.4)
+		tween(unloadedFooter, { TextTransparency = 0 }, 0.4)
+	end)
+	task.delay(4.8, function()
+		pcall(function()
+			if unloadedRingSpin then
+				unloadedRingSpin:Cancel()
+			end
+			if unloadedTickSpin then
+				unloadedTickSpin:Cancel()
+			end
+		end)
 		lifecycle.alive = false -- stop ambient animation now
 		for _, conn in ipairs(lifecycle.connections) do
 			pcall(function()
@@ -2291,9 +2518,6 @@ refreshKeyUI = function()
 	keyValueText.Text = pretty
 	keyValueText.TextColor3 = menuKey and BTN_TEXT or TEXT_FAINT
 	footerKey.Text = pretty .. " — toggle menu"
-	if unloadedHintRef then
-		unloadedHintRef.Text = "UI UNLOADED — RE-RUN THE SCRIPT TO RELOAD"
-	end
 end
 
 function Hanami.SetMenuKey(keyCode)
@@ -2814,12 +3038,12 @@ task.spawn(function()
 			grad.Offset = Vector2.new(sweep, 0)
 		end
 		if unloaded then
-			-- occasional glitch jitter on the farewell wordmark
+			-- occasional glitch jitter on the farewell quote
 			if (t % 0.7) < 0.05 then
 				local dx = (math.random(0, 6) - 3)
-				unloadedWordmark.Position = UDim2.new(0.5, dx, 0.5, 22)
+				unloadedQuote.Position = UDim2.new(0.5, dx, 0.5, 30)
 			else
-				unloadedWordmark.Position = UDim2.new(0.5, 0, 0.5, 22)
+				unloadedQuote.Position = UDim2.new(0.5, 0, 0.5, 30)
 			end
 		end
 		for _, refs in pairs(sideButtons) do
