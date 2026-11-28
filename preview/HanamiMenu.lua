@@ -4296,6 +4296,9 @@ end))
 -- flash a row after a palette jump: accent the label, fade back
 function UI.flashRow(row)
 	local label = row:FindFirstChildWhichIsA("TextLabel")
+	if not label and (row.IsA and (row:IsA("TextLabel") or row:IsA("TextButton"))) then
+		label = row
+	end
 	if not label then
 		return
 	end
@@ -6431,6 +6434,14 @@ trackConnection(UserInputService.InputBegan:Connect(function(input, gameProcesse
 		refreshKeyUI()
 		return
 	end
+	local ctrlDown = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+	if ctrlDown and (input.KeyCode == Enum.KeyCode.K or input.KeyCode == Enum.KeyCode.F) then
+		HanamiPalette.toggle()
+		return
+	end
+	if HanamiPalette.handleKey(input) then
+		return
+	end
 	if gameProcessed then
 		return
 	end
@@ -6522,6 +6533,330 @@ do
 		end
 	end))
 end
+
+-- ============ command palette (Ctrl+K / Ctrl+F) ============
+HanamiPalette = (function()
+local paletteOpen = false
+local paletteQuery = ""
+local paletteSel = 1
+local paletteResults = {}
+
+local paletteDim = new("Frame", {
+	Name = "PaletteDim",
+	Parent = screenGui,
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+	BackgroundTransparency = 0.45,
+	BorderSizePixel = 0,
+	Visible = false,
+	Active = true,
+	ZIndex = 90,
+})
+local palettePanel = new("Frame", {
+	Name = "PalettePanel",
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.42, 0),
+	Size = UDim2.fromOffset(440, 296),
+	BackgroundColor3 = OUTLINE,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 91,
+})
+new("Frame", {
+	Parent = palettePanel,
+	Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = BODY,
+	BorderSizePixel = 0,
+	ZIndex = 91,
+})
+local paletteTitle = new("TextLabel", {
+	Parent = palettePanel,
+	Position = UDim2.fromOffset(12, 8),
+	Size = UDim2.new(1, -24, 0, 14),
+	BackgroundTransparency = 1,
+	Text = "COMMAND PALETTE",
+	TextColor3 = TEXT_FAINT,
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 10,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 92,
+})
+local paletteBoxOutline = new("Frame", {
+	Parent = palettePanel,
+	Position = UDim2.fromOffset(10, 26),
+	Size = UDim2.new(1, -20, 0, 28),
+	BackgroundColor3 = OUTLINE,
+	BorderSizePixel = 0,
+	ZIndex = 92,
+})
+local paletteBox = new("TextBox", {
+	Parent = paletteBoxOutline,
+	Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = BTN_BOTTOM,
+	BorderSizePixel = 0,
+	Text = "",
+	PlaceholderText = "Type a setting, flag or tab…",
+	PlaceholderColor3 = TEXT_FAINT,
+	TextColor3 = TEXT,
+	FontFace = pfont(Enum.FontWeight.Regular),
+	TextSize = 13,
+	ClearTextOnFocus = false,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 92,
+})
+gradientV(paletteBox, BTN_TOP, BTN_BOTTOM)
+new("UIPadding", { Parent = paletteBox, PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) })
+local paletteList = new("Frame", {
+	Name = "PaletteResults",
+	Parent = palettePanel,
+	Position = UDim2.fromOffset(10, 60),
+	Size = UDim2.new(1, -20, 0, 200),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 92,
+})
+new("UIListLayout", {
+	Parent = paletteList,
+	FillDirection = Enum.FillDirection.Vertical,
+	Padding = UDim.new(0, 3),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+})
+local paletteEmpty = new("TextLabel", {
+	Parent = palettePanel,
+	Position = UDim2.fromOffset(10, 60),
+	Size = UDim2.new(1, -20, 0, 60),
+	BackgroundTransparency = 1,
+	Text = "No matching settings.",
+	TextColor3 = TEXT_FAINT,
+	FontFace = pfont(Enum.FontWeight.Regular),
+	TextSize = 12,
+	Visible = false,
+	ZIndex = 92,
+})
+new("TextLabel", {
+	Parent = palettePanel,
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 12, 1, -8),
+	Size = UDim2.new(1, -24, 0, 12),
+	BackgroundTransparency = 1,
+	Text = "UP/DOWN select   ·   ENTER jump   ·   ESC close   ·   CTRL+K toggle",
+	TextColor3 = TEXT_FAINT,
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 9,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 92,
+})
+
+-- fzf-lite scoring: subsequence match with streak bonuses; nil when no match
+local function fuzzyScore(query, text)
+	local qi = 1
+	local score = 0
+	local last = 0
+	local streak = 0
+	for i = 1, #text do
+		if qi > #query then break end
+		if text:sub(i, i) == query:sub(qi, qi) then
+			if last == i - 1 then
+				streak = streak + 1
+			else
+				streak = 1
+			end
+			score = score + streak * 2 + (i == 1 and 2 or 0)
+			last = i
+			qi = qi + 1
+		end
+	end
+	if qi <= #query then
+		return nil
+	end
+	return score
+end
+
+local function paletteMatches(query)
+	query = tostring(query or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	local out = {}
+	if query == "" then
+		for i, entry in ipairs(HanamiUI.menuIndex) do
+			out[#out + 1] = { entry = entry, score = 0 }
+		end
+		return out
+	end
+	for i, entry in ipairs(HanamiUI.menuIndex) do
+		local hay = (entry.label .. " " .. tostring(entry.flag or "") .. " " .. entry.tab .. " " .. entry.section):lower()
+		local score = fuzzyScore(query, hay)
+		if score then
+			out[#out + 1] = { entry = entry, score = score }
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.score == b.score then
+			return (a.entry.tab .. a.entry.label) < (b.entry.tab .. b.entry.label)
+		end
+		return a.score > b.score
+	end)
+	return out
+end
+
+local paletteRowWidgets = {}
+local function clearPaletteRows()
+	for _, w in ipairs(paletteRowWidgets) do
+		pcall(function() w:Destroy() end)
+	end
+	paletteRowWidgets = {}
+end
+
+local function jumpToEntry(entry)
+	closePalette()
+	selectTab(entry.tab)
+	task.defer(function()
+		HanamiUI.flashRow(entry.row)
+	end)
+end
+
+local function paintPaletteSelection()
+	for i, w in ipairs(paletteRowWidgets) do
+		local selected = (i == paletteSel)
+		w.BackgroundColor3 = selected and ACCENT_SOFT or BTN_BOTTOM
+		local lbl = w:FindFirstChildWhichIsA("TextLabel")
+		if lbl then
+			lbl.TextColor3 = selected and Color3.fromRGB(255, 255, 255) or TEXT
+		end
+	end
+end
+
+local function rebuildPalette()
+	clearPaletteRows()
+	paletteResults = paletteMatches(paletteQuery)
+	local shown = math.min(#paletteResults, 6)
+	for i = 1, shown do
+		local entry = paletteResults[i].entry
+		local row = new("TextButton", {
+			Parent = paletteList,
+			Size = UDim2.new(1, 0, 0, 30),
+			BackgroundColor3 = BTN_BOTTOM,
+			BorderSizePixel = 0,
+			Text = "",
+			AutoButtonColor = false,
+			LayoutOrder = i,
+			ZIndex = 92,
+		})
+		gradientV(row, BTN_TOP, BTN_BOTTOM)
+		new("TextLabel", {
+			Parent = row,
+			Position = UDim2.fromOffset(8, 1),
+			Size = UDim2.new(0.62, -8, 1, -2),
+			BackgroundTransparency = 1,
+			Text = entry.label,
+			TextColor3 = TEXT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 12,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 93,
+		})
+		new("TextLabel", {
+			Parent = row,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -8, 0.5, 0),
+			Size = UDim2.new(0.38, -8, 1, 0),
+			BackgroundTransparency = 1,
+			Text = entry.tab .. " › " .. entry.section,
+			TextColor3 = TEXT_FAINT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 10,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			ZIndex = 93,
+		})
+		local idx = i
+		row.MouseEnter:Connect(function()
+			paletteSel = idx
+			paintPaletteSelection()
+		end)
+		row.MouseButton1Click:Connect(function()
+			jumpToEntry(entry)
+		end)
+		paletteRowWidgets[#paletteRowWidgets + 1] = row
+	end
+	paletteEmpty.Visible = (#paletteResults == 0)
+	paletteSel = clamp(paletteSel, 1, math.max(1, shown))
+	paintPaletteSelection()
+end
+
+local function closePalette()
+	paletteOpen = false
+	paletteDim.Visible = false
+	palettePanel.Visible = false
+	pcall(function() paletteBox:ReleaseFocus(false) end)
+end
+
+local function togglePalette(force)
+	local want = force
+	if want == nil then
+		want = not paletteOpen
+	end
+	if want then
+		if unloaded then
+			return
+		end
+		if not outline.Visible then
+			showWindow()
+		end
+		paletteOpen = true
+		paletteDim.Visible = true
+		palettePanel.Visible = true
+		paletteQuery = ""
+		paletteSel = 1
+		paletteBox.Text = ""
+		rebuildPalette()
+		task.defer(function()
+			pcall(function() paletteBox:CaptureFocus() end)
+		end)
+	else
+		closePalette()
+	end
+end
+
+paletteBox:GetPropertyChangedSignal("Text"):Connect(function()
+	paletteQuery = paletteBox.Text
+	paletteSel = 1
+	rebuildPalette()
+end)
+paletteDim.InputBegan:Connect(function()
+	closePalette()
+end)
+
+local function isOpen()
+	return paletteOpen
+end
+
+-- keyboard router while open; returns true when the key was consumed
+local function handleKey(input)
+	if not paletteOpen then
+		return false
+	end
+	if input.KeyCode == Enum.KeyCode.Escape then
+		closePalette()
+	elseif input.KeyCode == Enum.KeyCode.Up then
+		paletteSel = math.max(1, paletteSel - 1)
+		paintPaletteSelection()
+	elseif input.KeyCode == Enum.KeyCode.Down then
+		paletteSel = math.min(math.max(1, math.min(#paletteResults, 6)), paletteSel + 1)
+		paintPaletteSelection()
+	elseif input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.KeypadEnter then
+		local result = paletteResults[math.min(paletteSel, #paletteResults)]
+		if result then
+			jumpToEntry(result.entry)
+		end
+	end
+	return true
+end
+
+return { toggle = togglePalette, isOpen = isOpen, handleKey = handleKey }
+end)()
 
 -- ============ ambient glow loop ============
 task.spawn(function()
