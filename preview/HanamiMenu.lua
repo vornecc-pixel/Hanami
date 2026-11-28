@@ -1547,19 +1547,19 @@ do
 		ZIndex = 29,
 	})
 	local hitBars = {}
-	for _, spec in ipairs({ { -4.5, -4.5, 45 }, { 4.5, -4.5, -45 }, { -4.5, 4.5, -45 }, { 4.5, 4.5, 45 } }) do
-		local dx, dy, rot = spec[1], spec[2], spec[3]
+	for _, spec in ipairs({ { -1, -1, 45 }, { 1, -1, -45 }, { -1, 1, -45 }, { 1, 1, 45 } }) do
+		local sx, sy, rot = spec[1], spec[2], spec[3]
 		local bar = new("Frame", {
 			Parent = xCell,
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, dx, 0.5, dy),
+			Position = UDim2.new(0.5, sx * 5.3, 0.5, sy * 5.3),
 			Size = UDim2.fromOffset(11, 2),
 			Rotation = rot,
 			BackgroundColor3 = Color3.fromRGB(240, 240, 240),
 			BorderSizePixel = 0,
 			ZIndex = 29,
 		})
-		hitBars[#hitBars + 1] = bar
+		hitBars[#hitBars + 1] = { bar = bar, sx = sx, sy = sy }
 	end
 	-- text row: victim | part | damage (fixed cells, auto-centered by layout)
 	local textRow = new("Frame", {
@@ -1632,8 +1632,10 @@ do
 		hitMarker.Size = UDim2.fromOffset(
 			clamp(tonumber(Flags.hit_marker_width) or 284, 200, 420),
 			clamp(tonumber(Flags.hit_marker_height) or 40, 30, 64))
-		for _, bar in ipairs(hitBars) do
-			bar.Size = UDim2.fromOffset(barLen, 2)
+		local d = (2 + barLen / 2) * 0.7071 -- fixed inner gap, arms grow outward
+		for _, entry in ipairs(hitBars) do
+			entry.bar.Size = UDim2.fromOffset(barLen, 2)
+			entry.bar.Position = UDim2.new(0.5, entry.sx * d, 0.5, entry.sy * d)
 		end
 	end
 	local hitMarkerToken = 0
@@ -1660,13 +1662,13 @@ do
 		for _, label in ipairs(hitLabels) do
 			label.TextTransparency = 0
 		end
-		for _, bar in ipairs(hitBars) do
-			bar.BackgroundTransparency = 0
+		for _, entry in ipairs(hitBars) do
+			entry.bar.BackgroundTransparency = 0
 		end
 		hitScale.Scale = 1.35
 		tween(hitScale, { Scale = 1 }, 0.28, Enum.EasingStyle.Quad)
-		for _, bar in ipairs(hitBars) do
-			tween(bar, { BackgroundTransparency = 1 }, 0.5, Enum.EasingStyle.Quad)
+		for _, entry in ipairs(hitBars) do
+			tween(entry.bar, { BackgroundTransparency = 1 }, 0.5, Enum.EasingStyle.Quad)
 		end
 		task.delay(1.7, function()
 			if token ~= hitMarkerToken then
