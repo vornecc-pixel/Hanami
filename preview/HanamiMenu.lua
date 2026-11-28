@@ -1692,9 +1692,80 @@ end
 makeSlider(menuSection, "Menu scale", "menu_scale", 0.8, 1.2, 0.05, "x")
 makeToggle(menuSection, "Notifications", "notifications")
 makeToggle(menuSection, "Watermark", "watermark")
-makeButton(menuSection, "Unload", showUnloaded)
+-- Unload: two-step — first press arms a warning + cooldown, confirm after it
+local UNLOAD_COOLDOWN = 2 -- seconds before the confirm press works
+local UNLOAD_WINDOW = 6 -- seconds the armed state stays valid
+local UNLOAD_ARMED_FACE = Color3.fromRGB(140, 48, 38)
+local UNLOAD_ARMED_HOVER = Color3.fromRGB(165, 60, 46)
+local unloadBtn = new("TextButton", {
+	Parent = menuSection,
+	Size = UDim2.new(1, 0, 0, 22),
+	BackgroundColor3 = BTN_FACE,
+	BorderSizePixel = 0,
+	Text = "Unload",
+	TextColor3 = BTN_TEXT,
+	TextStrokeTransparency = 0.55,
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 12,
+	AutoButtonColor = false,
+	LayoutOrder = nextRow(),
+})
+new("UIStroke", { Parent = unloadBtn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+local unloadState = "idle" -- idle -> armed (cooldown) -> armed (confirm ready)
+local unloadArmedAt = 0
+local function armUnload(message)
+	unloadState = "armed"
+	unloadArmedAt = os.clock()
+	unloadBtn.Text = ("WAIT %ds"):format(UNLOAD_COOLDOWN)
+	unloadBtn.BackgroundColor3 = UNLOAD_ARMED_FACE
+	Hanami.Notify("Unload", message, 3)
+end
+local function resetUnload()
+	unloadState = "idle"
+	unloadBtn.Text = "Unload"
+	unloadBtn.BackgroundColor3 = BTN_FACE
+end
+unloadBtn.MouseEnter:Connect(function()
+	tween(unloadBtn, { BackgroundColor3 = (unloadState == "idle") and BTN_FACE_HOVER or UNLOAD_ARMED_HOVER }, 0.12)
+end)
+unloadBtn.MouseLeave:Connect(function()
+	tween(unloadBtn, { BackgroundColor3 = (unloadState == "idle") and BTN_FACE or UNLOAD_ARMED_FACE }, 0.12)
+end)
+unloadBtn.MouseButton1Click:Connect(function()
+	local now = os.clock()
+	if unloadState ~= "armed" then
+		armUnload("Unload hides the UI behind a reload screen — a second press is required to confirm.")
+		return
+	end
+	local elapsed = now - unloadArmedAt
+	if elapsed >= UNLOAD_WINDOW then
+		armUnload("Confirmation expired — press again to re-arm unload.")
+		return
+	end
+	if elapsed < UNLOAD_COOLDOWN then
+		Hanami.Notify("Unload", ("Cooldown — %.1fs before you can unload."):format(UNLOAD_COOLDOWN - elapsed), 1.5)
+		return
+	end
+	resetUnload()
+	showUnloaded()
+end)
+-- live countdown text while armed + auto-expiry
+local RunService = game:GetService("RunService")
+RunService.Heartbeat:Connect(function()
+	if unloadState ~= "armed" then
+		return
+	end
+	local elapsed = os.clock() - unloadArmedAt
+	if elapsed >= UNLOAD_WINDOW then
+		resetUnload()
+		Hanami.Notify("Unload", "Unload cancelled — confirmation expired.", 2)
+		return
+	end
+	local remaining = UNLOAD_COOLDOWN - elapsed
+	unloadBtn.Text = remaining > 0 and ("WAIT %ds"):format(math.ceil(remaining)) or "CONFIRM UNLOAD"
+end)
 makeButton(menuSection, "Disable all", disableAllFeatures)
-makeLabel(menuSection, "Unload fades everything to the reload screen — press the menu key (or click it) to come back. Disable all turns every feature flag off.")
+makeLabel(menuSection, "Unload asks for a second press (2s cooldown), then fades to the reload screen — press the menu key (or click it) to come back. Disable all turns every feature flag off.")
 
 local function prettyKey(k)
 	if not k then
