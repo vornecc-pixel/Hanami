@@ -1405,7 +1405,7 @@ local flash = 0
 local shown = false
 local invShown = false
 local invRestPos = UDim2.new(1, -14, 0, 392) -- dragged rest position of the inventory panel
-local forced, pinned
+local forced, pinned, pinnedPlayer
 local currentModel, currentPlr
 local lastInvPlr, lastInvAt = nil, 0
 local invPlr = nil
@@ -3170,14 +3170,27 @@ if RunServiceE and RunServiceE.RenderStepped then
 		local wantTarget = Flags.target_info_viewer or Flags.inventory_viewer or Flags.esp_boxes
 		local model, thum, hitPos
 
+		if pinnedPlayer then
+			if pinnedPlayer.Parent ~= Players then
+				-- player left the server: drop the pin
+				pinnedPlayer = nil
+				pinned = nil
+			else
+				pinned = pinnedPlayer.Character
+			end
+		end
 		if pinned then
 			model = pinned
 			thum = pinned:FindFirstChildOfClass("Humanoid")
 			local root = pinned:FindFirstChild("HumanoidRootPart") or pinned:FindFirstChild("Head")
 			hitPos = root and root.Position or pinned:GetPivot().Position
 			if not thum or thum.Health <= 0 then
-				pinned = nil
-				model, thum, hitPos = nil, nil, nil
+				if pinnedPlayer then
+					model, thum, hitPos = nil, nil, nil -- between respawns; the pin itself is kept
+				else
+					pinned = nil
+					model, thum, hitPos = nil, nil, nil
+				end
 			end
 		end
 
@@ -3421,11 +3434,18 @@ HanamiFinder.pin = function(plrOrName)
 			end
 		end
 	end
-	local c = target and target.Character
-	if c then pinned = c end
-	return c ~= nil
+	if not target then return false end
+	pinnedPlayer = target
+	pinned = target.Character
+	return true
 end
-HanamiFinder.unpin = function() pinned = nil end
+HanamiFinder.unpin = function()
+	pinnedPlayer = nil
+	pinned = nil
+end
+HanamiFinder.pinned = function()
+	return pinnedPlayer
+end
 
 do
 	local genvOk, genv = pcall(function() return (getgenv and getgenv()) or _G end)
@@ -3458,7 +3478,7 @@ do
 					end
 					return pinned and pinned.Name or nil
 				end,
-				Clear = function() forced = nil; pinned = nil end,
+				Clear = function() forced = nil; pinnedPlayer = nil; pinned = nil end,
 				Status = function()
 					local staffN = 0
 					for _, st in pairs(staffCache) do
@@ -4805,6 +4825,7 @@ do
 	local findGen = 0
 	local refreshFinderRows, clearFinderRows, startSearch
 	local finderBox, finderSummary -- forward-declared: picker handlers close over these
+	local pickerFilterRows = {} -- { row, lname } for the live picker filter
 
 	-- "Items to find" — the whole item index as a picker dropdown
 	local pickerOutline = new("Frame", {
@@ -4864,6 +4885,37 @@ do
 		ImageColor3 = Color3.fromRGB(180, 180, 180),
 		ScaleType = Enum.ScaleType.Fit,
 	})
+	local pickerSearchRow = new("Frame", {
+		Parent = s5,
+		Size = UDim2.new(1, 0, 0, 22),
+		BackgroundTransparency = 1,
+		LayoutOrder = nextRow(),
+		Visible = false,
+	})
+	local pickerSearchBox = new("TextBox", {
+		Parent = pickerSearchRow,
+		Position = UDim2.fromOffset(2, 1),
+		Size = UDim2.new(1, -4, 0, 20),
+		BackgroundColor3 = BTN_BOTTOM,
+		BorderSizePixel = 0,
+		PlaceholderText = "Search items…",
+		PlaceholderColor3 = TEXT_FAINT,
+		Text = "",
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 11,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	gradientV(pickerSearchBox, BTN_TOP, BTN_BOTTOM)
+	new("UIPadding", { Parent = pickerSearchBox, PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) })
+	pickerSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		local q = string.lower(pickerSearchBox.Text or "")
+		for _, entry in ipairs(pickerFilterRows) do
+			entry.row.Visible = (q == "" or string.find(entry.lname, q, 1, true) ~= nil)
+		end
+	end)
+
 	local pickerList = new("ScrollingFrame", {
 		Parent = s5,
 		Size = UDim2.new(1, 0, 0, 132),
@@ -4882,8 +4934,10 @@ do
 	new("UIListLayout", { Parent = pickerList, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) })
 	local pickerBuilt = false
 	pickerBtn.MouseButton1Click:Connect(function()
-		pickerList.Visible = not pickerList.Visible
-		if pickerList.Visible and not pickerBuilt then
+		local open = not pickerList.Visible
+		pickerList.Visible = open
+		pickerSearchRow.Visible = open
+		if open and not pickerBuilt then
 			pickerBuilt = true
 			local names = (HanamiFinder.itemList and HanamiFinder.itemList()) or {}
 			local anyRow = new("TextButton", {
@@ -4907,6 +4961,8 @@ do
 			})
 			anyRow.MouseButton1Click:Connect(function()
 				pickerList.Visible = false
+				pickerSearchRow.Visible = false
+				pickerSearchBox.Text = ""
 				pickerPicked = nil
 				pickerValue.Text = "Any item…"
 				pickerValue.TextColor3 = TEXT_FAINT
@@ -4954,8 +5010,11 @@ do
 				})
 				row.MouseEnter:Connect(function() label.TextColor3 = ACCENT end)
 				row.MouseLeave:Connect(function() label.TextColor3 = TEXT end)
+				pickerFilterRows[#pickerFilterRows + 1] = { row = row, lname = string.lower(entry.display) }
 				row.MouseButton1Click:Connect(function()
 					pickerList.Visible = false
+					pickerSearchRow.Visible = false
+					pickerSearchBox.Text = ""
 					pickerPicked = entry.display
 					pickerValue.Text = entry.display
 					pickerValue.TextColor3 = TEXT
@@ -5091,14 +5150,72 @@ do
 		})
 		findRows[i] = { row = row, icon = icon, name = nm, count = ct, owner = owner, target = nil, hit = hit }
 	end
+	local unpinBtn = new("TextButton", {
+		Parent = s5,
+		Size = UDim2.new(1, 0, 0, 20),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		LayoutOrder = nextRow(),
+		Visible = false,
+	})
+	local unpinLabel = new("TextLabel", {
+		Parent = unpinBtn,
+		Position = UDim2.fromOffset(8, 0),
+		Size = UDim2.new(1, -16, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "PINNED — click to unpin",
+		TextColor3 = ACCENT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 10,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local function refreshUnpinBtn()
+		local p = HanamiFinder.pinned and HanamiFinder.pinned()
+		if p then
+			unpinLabel.Text = "PINNED — " .. tostring(p.DisplayName or p.Name) .. " · click to unpin"
+			unpinBtn.Visible = true
+		else
+			unpinBtn.Visible = false
+		end
+	end
+	local function refreshPinRows()
+		local p = HanamiFinder.pinned and HanamiFinder.pinned()
+		for i, r in ipairs(findRows) do
+			local isPinned = (p ~= nil and r.target == p)
+			r.name.TextColor3 = isPinned and ACCENT or TEXT
+			r.owner.TextColor3 = (isPinned or (i == 1 and r.target ~= nil)) and ACCENT or TEXT_DIM
+		end
+	end
+	unpinBtn.MouseButton1Click:Connect(function()
+		if HanamiFinder.unpin then HanamiFinder.unpin() end
+		refreshUnpinBtn()
+		refreshPinRows()
+		pcall(function()
+			Hanami.Notify("Item finder", "Unpinned", 1.5)
+		end)
+	end)
 	for i, entry in ipairs(findRows) do
 		entry.hit.MouseButton1Click:Connect(function()
 			local t = entry.target
-			if t and HanamiFinder.pin(t) then
+			if not t then return end
+			local pinnedNow = HanamiFinder.pinned and HanamiFinder.pinned()
+			if pinnedNow == t then
+				if HanamiFinder.unpin then HanamiFinder.unpin() end
 				pcall(function()
-					Hanami.Notify("Item finder", "Pinned — Target Info Viewer stays on them", 2)
+					Hanami.Notify("Item finder", "Unpinned", 1.5)
 				end)
+			else
+				if HanamiFinder.pin and HanamiFinder.pin(t) then
+					pcall(function()
+						Hanami.Notify("Item finder", "Pinned — Target Info Viewer stays on them", 2)
+					end)
+				end
 			end
+			refreshUnpinBtn()
+			refreshPinRows()
 		end)
 	end
 	finderSummary = new("TextLabel", {
@@ -5176,6 +5293,8 @@ do
 			if #q < 2 then
 				clearFinderRows()
 				finderSummary.Text = "Pick an item above, or type 2+ characters…"
+				refreshUnpinBtn()
+				refreshPinRows()
 				return
 			end
 			label = q
@@ -5183,12 +5302,16 @@ do
 		if #res == 0 then
 			clearFinderRows()
 			finderSummary.Text = "No player has “" .. label .. "”."
+			refreshUnpinBtn()
+			refreshPinRows()
 			return
 		end
 		local nearest = res[1]
 		local np = nearest.plr and tostring(nearest.plr.DisplayName or nearest.plr.Name) or "?"
 		local nd = (nearest.dist and nearest.dist < math.huge) and string.format(" · %dm away", math.floor(nearest.dist + 0.5)) or ""
 		finderSummary.Text = "Nearest: " .. np .. nd .. " — " .. #res .. " player(s) have it · click a row to pin"
+		refreshUnpinBtn()
+		refreshPinRows()
 	end
 	finderBox:GetPropertyChangedSignal("Text"):Connect(function()
 		if suppressBoxEvent then return end
@@ -5206,6 +5329,8 @@ do
 		if not Flags.item_finder then
 			clearFinderRows()
 			finderSummary.Text = "Item finder is disabled — toggle it on above."
+			refreshUnpinBtn()
+			refreshPinRows()
 		else
 			refreshFinderRows()
 		end
