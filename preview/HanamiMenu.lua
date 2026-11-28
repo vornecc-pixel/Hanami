@@ -1419,6 +1419,11 @@ AwAAAAAAAAAAAAAAAAAAAAAAAAAA
 	end
 	-- bake the PNG into an EditableImage at boot (no asset id, nothing uploaded);
 	-- verified with ReadPixels — any failure keeps the vector claw
+	local function handledNotify(msg)
+		if type(Hanami.Notify) == "function" then
+			Hanami.Notify("Cursor", msg, 2.5)
+		end
+	end
 	local function bakeCursorImage()
 		local ok, svc = pcall(function()
 			return game:GetService("AssetService")
@@ -1426,10 +1431,16 @@ AwAAAAAAAAAAAAAAAAAAAAAAAAAA
 		if not ok or not svc then
 			return nil
 		end
-		local ok2, editable = pcall(function()
-			return svc:CreateEditableImage()
+		local editable
+		pcall(function()
+			editable = svc:CreateEditableImage(Vector2.new(CURSOR_W, CURSOR_H))
 		end)
-		if not ok2 or not editable then
+		if not editable then
+			pcall(function()
+				editable = svc:CreateEditableImage()
+			end)
+		end
+		if not editable then
 			return nil
 		end
 		local bytes = b64decode(CURSOR_PNG_B64)
@@ -1444,32 +1455,35 @@ AwAAAAAAAAAAAAAAAAAAAAAAAAAA
 			editable:DrawPixels(Vector2.new(0, 0), Vector2.new(CURSOR_W, CURSOR_H), buf)
 		end)
 		if not ok3 then
-			pcall(function()
+			local ok3b = pcall(function()
 				local buf = buffer.create(#bytes)
 				for i = 1, #bytes do
 					buffer.writeu8(buf, i - 1, bytes[i])
 				end
 				editable:DrawPixels(Vector2.new(CURSOR_W, CURSOR_H), Vector2.new(0, 0), buf)
 			end)
+			ok3 = ok3b
+		end
+		if not ok3 then
+			return nil
 		end
 		local ok4, sample = pcall(function()
 			return editable:ReadPixels(Vector2.new(0, 0), Vector2.new(CURSOR_W, CURSOR_H))
 		end)
-		if ok4 and type(sample) == "buffer" then
-			-- only a positively all-zero read rejects the bake; an unavailable
-			-- ReadPixels keeps it (DrawPixels already validated no error)
-			local landed = false
-			pcall(function()
-				for i = 0, buffer.len(sample) - 1 do
-					if buffer.readu8(sample, i) ~= 0 then
-						landed = true
-						break
-					end
+		if not ok4 or type(sample) ~= "buffer" then
+			return nil
+		end
+		local landed = false
+		pcall(function()
+			for i = 0, buffer.len(sample) - 1 do
+				if buffer.readu8(sample, i) ~= 0 then
+					landed = true
+					break
 				end
-			end)
-			if not landed then
-				return nil
 			end
+		end)
+		if not landed then
+			return nil
 		end
 		return editable
 	end
@@ -1478,6 +1492,9 @@ AwAAAAAAAAAAAAAAAAAAAAAAAAAA
 	vectorParts[#vectorParts + 1] = shard(11, 24, -40, -14, 8)
 	vectorParts[#vectorParts + 1] = shard(11, 24, 40, 14, 8)
 	local baked = bakeCursorImage()
+	pcall(function()
+		handledNotify(baked and "image-20 claw active" or "vector claw active (no EditableImage)")
+	end)
 	if baked then
 		local glyph = new("ImageLabel", {
 			Name = "EmbeddedGlyph",
