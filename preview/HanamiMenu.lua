@@ -502,6 +502,7 @@ local DEFAULTS = {
 	notify_scale = 1,
 	hit_marker_width = 420,
 	hit_marker_height = 15,
+	low_fps_on_minimize = true,  -- window unfocused/minimized: HUD crawls to 4 Hz
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
@@ -2517,6 +2518,7 @@ local function skeletonLines(c)
 end
 
 local lastEspAt = 0
+local lastEspSweep = 0
 local espFrame = 0
 local function renderESP()
 	-- the layer redraws at 25 Hz; property writes are diffed so a static
@@ -2526,6 +2528,21 @@ local function renderESP()
 	lastEspAt = now
 	espFrame = espFrame + 1
 	local skelDue = (espFrame % 2) == 0 -- skeleton at 12.5 Hz
+	-- sweep caches for players/characters that no longer exist;
+	-- without this the tables grow forever and the redraw cost degrades over time
+	if now - lastEspSweep >= 10 then
+		lastEspSweep = now
+		for p in pairs(visCache) do
+			local c = p and p.Character
+			if not c or c.Parent == nil then visCache[p] = nil end
+		end
+		for c in pairs(skelCache) do
+			if c.Parent == nil then skelCache[c] = nil end
+		end
+		for c in pairs(chamsCache) do
+			if c.Parent == nil then chamsCache[c] = nil end
+		end
+	end
 
 	local anyEsp = Flags.esp_boxes or Flags.esp_chams or Flags.esp_skeleton
 		or Flags.esp_view_angle or Flags.esp_offscreen_arrows or Flags.esp_tracers
@@ -3094,6 +3111,12 @@ local function applyGameHud()
 end
 -- clocks for the throttled updates
 local slotClock, beltClock, staffClock, invClockTick = 0, 0, 0, 0
+local lowFpsClock = 0
+local lowFpsActive = false
+pcall(function()
+	trackConnection(UserInputService.WindowFocusReleased:Connect(function() lowFpsActive = true end))
+	trackConnection(UserInputService.WindowFocused:Connect(function() lowFpsActive = false end))
+end)
 
 -- ─── flags -> panel state (runs on toggles + config load via syncs) ─────────
 local function panelAlpha()
@@ -3126,6 +3149,13 @@ pcall(applyHudFlags) -- boot-time: sized/visible per saved config defaults
 if RunServiceE and RunServiceE.RenderStepped then
 	trackConnection(RunServiceE.RenderStepped:Connect(function(dt)
 		if not lifecycle.alive or unloaded then return end
+
+		-- window minimized/unfocused: crawl unless the user disabled it
+		if Flags.low_fps_on_minimize == true and lowFpsActive then
+			lowFpsClock = lowFpsClock + dt
+			if lowFpsClock < 0.25 then return end
+			lowFpsClock = 0
+		end
 
 		-- damage vignette only; no numeric self-health readout
 		if hum then
@@ -4055,6 +4085,77 @@ do
 		Hanami._hitMarkersFired = (Hanami._hitMarkersFired or 0) + 1
 	end
 	Hanami.HitMarker = fireHitMarker
+
+	-- live detection, no game-specific hooks: any workspace Humanoid whose
+	-- health drops within ~0.5s of our own attack click counts as a hit.
+	-- works the same on NPC dummies (Dummy50 / Dummy100 / Dummy150 ...) and players.
+	;(function(fireHitMarker) -- own budget: the file scope is at the local limit
+		local watchedHum = {}
+		local lastAttackAt = 0
+
+		local function watchHumanoid(h)
+			if typeof(h) ~= "Instance" then return end
+			local isHum
+			pcall(function() isHum = h:IsA("Humanoid") end)
+			if not isHum or watchedHum[h] then return end
+			local lpChar = LocalPlayer and LocalPlayer.Character
+			if lpChar and h.Parent == lpChar then return end
+			local last = h.Health
+			watchedHum[h] = true
+			local conn
+			conn = h:GetPropertyChangedSignal("Health"):Connect(function()
+				local cur = h.Health
+				local dmg = last - cur
+				last = cur
+				if dmg <= 0.5 then return end
+				if os.clock() - lastAttackAt > 0.5 then return end
+				local model = h.Parent
+				if not model then return end
+				fireHitMarker(tostring(model.Name), "BODY", dmg)
+			end)
+			trackConnection(conn)
+		end
+
+		local function scanHumanoids()
+			local ok, descendants = pcall(function() return workspace:GetDescendants() end)
+			if ok and type(descendants) == "table" then
+				for _, d in ipairs(descendants) do
+					watchHumanoid(d)
+				end
+			end
+		end
+		task.defer(scanHumanoids)
+		local descAdded
+		pcall(function()
+			if workspace.DescendantAdded then
+				descAdded = workspace.DescendantAdded:Connect(function(d)
+					pcall(watchHumanoid, d)
+				end)
+				trackConnection(descAdded)
+			end
+		end)
+
+		-- sweep watchers of humanoids that are gone (respawn/destruction)
+		if RunServiceE and RunServiceE.Heartbeat then
+			local lastHumSweep = 0
+			trackConnection(RunServiceE.Heartbeat:Connect(function()
+				local now = os.clock()
+				if now - lastHumSweep < 10 then return end
+				lastHumSweep = now
+				for h in pairs(watchedHum) do
+					if h.Parent == nil then watchedHum[h] = nil end
+				end
+			end))
+		end
+
+		trackConnection(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+			if gameProcessed then return end
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				lastAttackAt = os.clock()
+			end
+		end))
+	end)(fireHitMarker)
+
 	syncs[#syncs + 1] = applyHitMarkerSize
 end
 
@@ -5339,6 +5440,12 @@ end
 
 -- ============ Settings ============
 local settingsPage = makePage("Settings")
+
+;(function() -- keep file-scope locals under the 200 limit
+	local perfSection = makeSection(settingsPage, "Performance")
+	makeToggle(perfSection, "Low FPS on minimize", "low_fps_on_minimize")
+	makeLabel(perfSection, "When the game window loses focus or is minimized, the HUD crawls to 4 updates per second. Full rate resumes the moment you refocus.")
+end)()
 
 local cfgSection = makeSection(settingsPage, "Configs")
 local cfgNameOutline = new("Frame", {
