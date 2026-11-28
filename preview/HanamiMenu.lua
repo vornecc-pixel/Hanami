@@ -491,6 +491,7 @@ local DEFAULTS = {
 	sa_cross = true,
 	sa_bow = false,           -- bow & lead arc — Snap on shot mode only
 	sa_bow_lead = 1,
+	sa_bow_instant = false,
 	sa_max_dist = 0,
 	-- Triggerbot (OVX port; reuses the silent-aim lock/FOV)
 	tb_enabled = false,
@@ -1306,7 +1307,7 @@ local cursor = new("Frame", {
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Visible = false,
-	ZIndex = 60,
+	ZIndex = 200,
 })
 -- idle breathe and click pop are separate UIScales on the same frame; Roblox
 -- multiplies multiple UIScales, so the two animations never steal each other's property
@@ -1321,7 +1322,7 @@ local cursorImage = new("ImageLabel", {
 	BackgroundTransparency = 1,
 	Image = "rbxassetid://11768101227",
 	ScaleType = Enum.ScaleType.Fit,
-	ZIndex = 60,
+	ZIndex = 201,
 })
 -- slow idle breathe (~1.9s cycle, reverses), cancelled on unload
 local breatheTween
@@ -1528,7 +1529,7 @@ local function cursorBurst(x, y)
 		Size = UDim2.fromOffset(14, 14),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		ZIndex = 58,
+		ZIndex = 202,
 	})
 	new("UICorner", { Parent = ringF, CornerRadius = UDim.new(1, 0) })
 	local ringStroke = new("UIStroke", { Parent = ringF, Color = Color3.fromRGB(147, 61, 226), Thickness = 2 })
@@ -1549,7 +1550,7 @@ local function cursorBurst(x, y)
 			Rotation = math.deg(rad),
 			BackgroundColor3 = (i % 3 == 0) and Color3.fromRGB(240, 240, 255) or Color3.fromRGB(186, 104, 255),
 			BorderSizePixel = 0,
-			ZIndex = 58,
+			ZIndex = 202,
 		})
 		new("UICorner", { Parent = spark, CornerRadius = UDim.new(0.5, 0) })
 		sparks[#sparks + 1] = spark
@@ -4978,6 +4979,7 @@ UI.TIPS = {
 	sa_mode = "Which silent aim to use: 'Silent aim' (vault: seed-claim, missiles straight at the target) or 'Snap on shot' (OVX: claimId-claim + bow lead arc support). Bow & lead arc only works in Snap on shot mode.",
 	sa_bow = "Bow & lead arc. Only works with Snap on shot — forced off in Silent aim mode. Aims with a ballistic arc, leading moving targets.",
 	sa_bow_lead = "How far ahead of a moving target to aim, 0 disables lead, 1.5 anticipates most. Only with Bow & lead arc on.",
+	sa_bow_instant = "Bows & crossbows: claim the hit the moment the arrow reaches the predicted point — the same client claim the game itself sends on arrow impact. Requires Silent Aim + Snap on shot + Bow & lead arc. Does nothing on servers that do not trust client claims.",
 	ka_enabled = "Kill aura: auto-swings the held melee tool at the nearest player/NPC in reach.",
 	w_enabled = "World ESP: draws name + distance for trees, rocks, loot, mobs, vehicles, airdrops etc.",
 	af_enabled = "Auto farm: auto-equips a melee tool and strikes nearby nodes (weakspots first).",
@@ -5928,6 +5930,7 @@ do
 	makeToggle(aimbot, "Bow & lead arc", "sa_bow")
 	makeToggle(aimbot, "Trajectory arc", "traj_arc")
 	makeSlider(aimbot, "Bow lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
+	makeToggle(aimbot, "Bow instant hit", "sa_bow_instant")
 	makeSlider(aimbot, "Max distance", "sa_max_dist", 0, 5000, 10, "m")
 	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Firearms redirect Fire/Hit remotes; bows bend shared.HeldViewCFrame.")
 
@@ -9336,7 +9339,10 @@ end)()
 
 	-- Bow remotes (resolved lazily — may not exist until a bow loads)
 	local BowRemotes, BowFire, BowLaunch, BowHit
-	local arrowSpeed, arrowGravity, arrowDrag = nil, 18, 0
+	-- forward-declared: the Flight hook below needs these (they are assigned
+	-- further down, before any event can fire)
+	local solveLaunch, snapMode, sampleVelocity
+	local arrowSpeed, arrowGravity, arrowDrag = nil, 40, 0
 	local bowFlightHooked = false
 
 	-- latest firearm target, refreshed by the scan loop; the hook reads it
@@ -9392,6 +9398,54 @@ end)()
 							if type(g2) == "number" and g2 > 0 then arrowGravity = g2 end
 							local k2 = d.drag or d.k
 							if type(k2) == "number" and k2 >= 0 then arrowDrag = k2 end
+							-- silent-aim instant hit (opt-in): schedule the claim for the
+							-- moment the arrow ARRIVES at the predicted point, so the server
+							-- sees the arrow exactly where the claim lands — same Hit
+							-- channel the game itself uses on impact. Aim comes from the
+							-- HeldViewCFrame hook; this only covers registration.
+							if Flags.sa_bow_instant and saActive and Flags.sa_enabled and snapMode and snapMode() and Flags.sa_bow
+								and typeof(v2) == "Vector3" and v2.Magnitude > 1
+								and type(row.id) == "number"
+								and type(d.shooter) == "number" and d.shooter == lp.UserId then
+								local lock = _saTarget
+								local remote = BowHit
+								if remote and lock and lock.part and lock.part.Parent then
+									local fromPos = (typeof(d.pos) == "Vector3" and d.pos)
+										or ((typeof(d.p0) == "Vector3") and d.p0)
+										or (workspace and workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position)
+									if fromPos then
+										local livePoint = lock.part.Position
+										local aimPoint = livePoint
+										local spd = v2.Magnitude
+										local grav = (type(arrowGravity) == "number" and arrowGravity) or 40
+										local drag = arrowDrag or 0
+										local dir1, flightT = solveLaunch and solveLaunch(fromPos, livePoint, spd, grav, drag)
+										local lead = tonumber(Flags.sa_bow_lead) or 1
+										if lead > 0 and flightT and flightT > 0 then
+											local plr = (lock.model and Players:GetPlayerFromCharacter(lock.model)) or nil
+											local vel = (plr and sampleVelocity) and sampleVelocity(plr) or Vector3.new(0, 0, 0)
+											if vel.Magnitude < 0.05 then
+												local root = lock.model and (lock.model:FindFirstChild("HumanoidRootPart") or lock.model.PrimaryPart)
+												if root then
+													local okV, sv = pcall(function() return root.AssemblyLinearVelocity end)
+													if okV and typeof(sv) == "Vector3" then vel = Vector3.new(sv.X, 0, sv.Z) end
+												end
+											end
+											if vel.Magnitude > 0.1 then
+												aimPoint = livePoint + Vector3.new(vel.X * flightT * lead, 0, vel.Z * flightT * lead)
+												local nd2, nf2 = solveLaunch(fromPos, aimPoint, spd, grav, drag)
+												if nf2 and nf2 > 0 then flightT = nf2 end
+											end
+										end
+										local claimId, part, point, when = row.id, lock.part, aimPoint, math.max((flightT or 0.05), 0.02)
+										task.delay(when, function()
+											pcall(function()
+												remote:FireServer(claimId, 1, part, point, workspace:GetServerTimeNow())
+											end)
+										end)
+									end
+								end
+							end
 						end
 					end
 				end))
@@ -9401,7 +9455,7 @@ end)()
 	pcall(refreshRemotes)
 	pcall(refreshBowRemotes)
 
-	local function snapMode()
+	snapMode = function()
 		return tostring(Flags.sa_mode) == "Snap on shot"
 	end
 
@@ -9430,9 +9484,70 @@ end)()
 		return dir, flightTime
 	end
 
+	-- drag-aware launch solver: k <= 0 delegates to the closed form above; with
+	-- drag it finds the low arc by bracketing the flight time and bisecting on
+	-- height(t) - dy, using the exact trajectory the bow client integrates:
+	--   x(t) = s*cos(theta)*(1-e^-kt)/k
+	--   y(t) = -g/k*t + (s*sin(theta) + g/k)*(1-e^-kt)/k
+	solveLaunch = function(eye, target, s, g, k)
+		if not k or k <= 0 then return solveArc(eye, target, s, g) end
+		local disp = target - eye
+		local flat = Vector3.new(disp.X, 0, disp.Z)
+		local dh = flat.Magnitude
+		if dh < 1e-3 then
+			if disp.Magnitude > 1e-3 then return disp.Unit, 0 end
+			return nil
+		end
+		local dy = disp.Y
+		if (k * dh / s) >= 1 then return nil end -- drag bleeds off all reach
+		local tMin = -math.log(1 - k * dh / s) / k
+		local function heightAt(t)
+			local e = math.exp(-k * t)
+			local A = (1 - e) / k
+			local cosT = dh / (s * A)
+			if cosT > 1 or cosT < -1 then return nil end
+			local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
+			return (-g / k) * t + (s * sinT + g / k) * A
+		end
+		local function dirAt(t)
+			local e = math.exp(-k * t)
+			local A = (1 - e) / k
+			local cosT = dh / (s * A)
+			cosT = math.max(0, math.min(1, cosT))
+			local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
+			local hUnit = Vector3.new(flat.X / dh, 0, flat.Z / dh)
+			return (hUnit * cosT + Vector3.new(0, 1, 0) * sinT).Unit, t
+		end
+		local firstT = tMin + 1e-4
+		local h0 = heightAt(firstT)
+		if not h0 then return nil end
+		local firstF = h0 - dy
+		if firstF >= 0 then return dirAt(firstT) end
+		local tPrev, fPrev, bracket = firstT, firstF, nil
+		local t = firstT + 0.05
+		while t <= 12 do
+			local h = heightAt(t)
+			if h then
+				local f = h - dy
+				if fPrev < 0 and f >= 0 then bracket = { tPrev, t } break end
+				fPrev, tPrev = f, t
+			end
+			t = t + 0.05
+		end
+		if not bracket then return nil end
+		local lo, hi = bracket[1], bracket[2]
+		for _ = 1, 24 do
+			local mid = (lo + hi) * 0.5
+			local h = heightAt(mid)
+			if not h then return nil end
+			if h - dy >= 0 then hi = mid else lo = mid end
+		end
+		return dirAt((lo + hi) * 0.5)
+	end
+
 	-- Rolling velocity sampler: 4-sample average of HRP world position deltas
 	local _velBuf = {}
-	local function sampleVelocity(player)
+	sampleVelocity = function(player)
 		local char = player and player.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		if not hrp then return Vector3.new(0, 0, 0) end
@@ -9531,6 +9646,32 @@ end)()
 		return dummyCache
 	end
 
+	-- deep NPC scan cache (3s): every Humanoid model in the map regardless
+	-- of folder name. The named-folder fast path misses NPCs stored elsewhere
+	-- this is what makes the snapline acquire targets outside GunRange.
+	local npcCache, npcScanAt = {}, 0
+	local function npcList()
+		local now = os.clock()
+		if npcScanAt ~= 0 and now - npcScanAt < 3 then return npcCache end
+		npcScanAt = now
+		local list = {}
+		pcall(function()
+			local ws = workspace
+			local lchar = lp.Character
+			for _, d in ipairs(ws:GetDescendants()) do
+				if d and d:IsA("Model") and d ~= lchar and (not lchar or not d:IsDescendantOf(lchar)) then
+					local okH, hum = pcall(function() return d:FindFirstChildOfClass("Humanoid") end)
+					if okH and hum then
+						local okHp, hp = pcall(function() return hum.Health end)
+						if (not okHp) or (hp == nil) or hp > 0 then list[#list + 1] = d end
+					end
+				end
+			end
+		end)
+		npcCache = list
+		return npcCache
+	end
+
 	-- the aim point in this game is the screen centre (camera-relative mouse
 	-- look) — NOT the raw OS cursor, which wanders off (locked menus, inventory
 	-- screens, top-bar hover). Every SA visual and the FOV filter anchor here.
@@ -9603,6 +9744,8 @@ end)()
 				if dum then for _, mdl in ipairs(dum:GetChildren()) do consider(mdl) end end
 				-- Dummy50 / Dummy100 / Dummy150 anywhere in the map
 				for _, d in ipairs(dummyList()) do consider(d) end
+				-- deep scan: Humanoid models anywhere in the map (cached 3s)
+				for _, mdl in ipairs(npcList()) do consider(mdl) end
 			end)
 		end
 		return best
@@ -9652,6 +9795,53 @@ end)()
 		crossH.Visible = true
 	end
 
+	-- executor Drawing API (OVX's snapline path). Drawing objects render above
+	-- every ScreenGui / CoreGui, so there is no GUI z-order for the line to
+	-- lose. The Frame pair above stays as the fallback for sandboxes that
+	-- don't provide Drawing.
+	local DrawingApi = nil
+	pcall(function()
+		if type(Drawing) == "table" and type(Drawing.new) == "function" then DrawingApi = Drawing end
+	end)
+	local snapDraw, crossDrawV, crossDrawH = nil, nil, nil
+	if DrawingApi then
+		pcall(function()
+			snapDraw = DrawingApi.new("Line")
+			snapDraw.Thickness = 1
+			snapDraw.Color = Color3.fromRGB(60, 255, 60)
+			snapDraw.Visible = false
+			crossDrawV = DrawingApi.new("Line")
+			crossDrawV.Thickness = 2
+			crossDrawV.Color = Color3.fromRGB(60, 255, 60)
+			crossDrawV.Visible = false
+			crossDrawH = DrawingApi.new("Line")
+			crossDrawH.Thickness = 2
+			crossDrawH.Color = Color3.fromRGB(60, 255, 60)
+			crossDrawH.Visible = false
+		end)
+	end
+	local useDrawingLines = snapDraw ~= nil
+	if useDrawingLines then
+		trackConnection({ Disconnect = function()
+			pcall(function() snapDraw:Remove() end)
+			pcall(function() crossDrawV:Remove() end)
+			pcall(function() crossDrawH:Remove() end)
+		end })
+	end
+	local function hideLineOverlays()
+		if useDrawingLines then
+			pcall(function()
+				snapDraw.Visible = false
+				crossDrawV.Visible = false
+				crossDrawH.Visible = false
+			end)
+		else
+			snapLineF.Visible = false
+			crossV.Visible = false
+			crossH.Visible = false
+		end
+	end
+
 	-- trajectory arc: predicted bow path, drawn only in Snap on shot mode with
 	-- Bow & lead arc held; green ring = predicted hit, red = predicted miss.
 	local ARC_SEGS = 24
@@ -9681,9 +9871,7 @@ end)()
 		Hanami._saModeReset = function()
 			_saTarget = nil
 			fovRing.Visible = false
-			snapLineF.Visible = false
-			crossV.Visible = false
-			crossH.Visible = false
+			hideLineOverlays()
 			arcHide()
 		end
 	end)
@@ -9710,7 +9898,7 @@ end)()
 			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe")
 		if not isBowTool then arcHide(); return end
 		local speed = tonumber(tool:GetAttribute("BulletSpeed")) or arrowSpeed or 175
-		local g = arrowGravity or 18
+		local g = arrowGravity or 40
 		local base = cam.CFrame.Position
 		local part = tgt.part
 		local lead = tonumber(Flags.sa_bow_lead) or 1
@@ -9723,10 +9911,10 @@ end)()
 			local t = (aim - base).Magnitude / math.max(speed, 1)
 			aim = part.Position + vel * (lead * t)
 		end
-		local dir = solveArc(base, aim, speed, g)
+		local dir = solveLaunch(base, aim, speed, g, arrowDrag or 0)
 		if not dir and vel.Magnitude > 0.1 then
 			aim = part.Position
-			dir = solveArc(base, aim, speed, g)
+			dir = solveLaunch(base, aim, speed, g, arrowDrag or 0)
 		end
 		if not dir then arcHide(); return end
 		local v0 = dir * speed
@@ -9784,7 +9972,7 @@ end)()
 			local on = saActive and Flags.sa_enabled
 			if not on then
 				fovRing.Visible = false
-				snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
+				hideLineOverlays()
 				arcHide()
 				_saTarget = nil
 				return
@@ -9810,13 +9998,39 @@ end)()
 				if okSp and onScreen and sp.Z > 0 then
 					local covered = not rayClear(cam.CFrame.Position, tgt.part.Position, tgt.model)
 					local col = covered and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(60, 255, 60)
-					if wantSnap then placeSnap(centerPt.X, centerPt.Y, sp.X, sp.Y, col) else snapLineF.Visible = false end
-					if wantCross then setCross(sp.X, sp.Y, col) else crossV.Visible = false; crossH.Visible = false end
+					if useDrawingLines then
+						pcall(function()
+							if wantSnap then
+								snapDraw.From = Vector2.new(centerPt.X, centerPt.Y)
+								snapDraw.To = Vector2.new(sp.X, sp.Y)
+								snapDraw.Color = col
+								snapDraw.Visible = true
+							else
+								snapDraw.Visible = false
+							end
+							if wantCross then
+								crossDrawV.From = Vector2.new(sp.X, sp.Y - 6)
+								crossDrawV.To = Vector2.new(sp.X, sp.Y + 6)
+								crossDrawH.From = Vector2.new(sp.X - 6, sp.Y)
+								crossDrawH.To = Vector2.new(sp.X + 6, sp.Y)
+								crossDrawV.Color = col
+								crossDrawH.Color = col
+								crossDrawV.Visible = true
+								crossDrawH.Visible = true
+							else
+								crossDrawV.Visible = false
+								crossDrawH.Visible = false
+							end
+						end)
+					else
+						if wantSnap then placeSnap(centerPt.X, centerPt.Y, sp.X, sp.Y, col) else snapLineF.Visible = false end
+						if wantCross then setCross(sp.X, sp.Y, col) else crossV.Visible = false; crossH.Visible = false end
+					end
 				else
-					snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
+					hideLineOverlays()
 				end
 			else
-				snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
+				hideLineOverlays()
 			end
 			pcall(drawArc)
 		end))
@@ -9842,7 +10056,7 @@ end)()
 		if typeof(base) ~= "CFrame" then base = cf end
 		local livePoint = tgt.part.Position
 		local aimPoint = livePoint
-		local dir, flight = solveArc(base.Position, livePoint, arrowSpeed or 175, arrowGravity or 18)
+		local dir, flight = solveLaunch(base.Position, livePoint, arrowSpeed or 175, arrowGravity or 40, arrowDrag or 0)
 		if not dir then return base end
 		local lead = tonumber(Flags.sa_bow_lead) or 1
 		if lead > 0 and flight and flight > 0 then
@@ -9855,7 +10069,7 @@ end)()
 			if vel.Magnitude > 0.1 then
 				for _ = 1, 2 do
 					aimPoint = livePoint + Vector3.new(vel.X * flight * lead, 0, vel.Z * flight * lead)
-					local nd, nf = solveArc(base.Position, aimPoint, arrowSpeed or 175, arrowGravity or 18)
+					local nd, nf = solveLaunch(base.Position, aimPoint, arrowSpeed or 175, arrowGravity or 40, arrowDrag or 0)
 					if not nd then break end
 					dir, flight = nd, nf
 				end

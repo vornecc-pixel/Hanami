@@ -578,6 +578,10 @@ const pages = {
         ${sliderHTML({name:'Smoothness', min:0, max:100, value:0, ending:'%'})}
         ${toggleHTML('Backtrack', {on:true})}
         ${sliderHTML({name:'Backtrack ms', min:0, max:200, value:150, ending:'ms'})}
+        ${toggleHTML('Bow & lead arc')}
+        ${toggleHTML('Trajectory arc')}
+        ${sliderHTML({name:'Bow lead', min:0, max:1.5, value:1, decimals:2, ending:'×'})}
+        ${toggleHTML('Bow instant hit', {risky:true})}
       `})}
     </div>
     <div class="col">
