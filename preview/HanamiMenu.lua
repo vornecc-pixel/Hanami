@@ -493,11 +493,6 @@ local DEFAULTS = {
 	sa_bow_lead = 1,
 	sa_bow_instant = false,
 	sa_max_dist = 0,
-	sa_manip = false,         -- bullet manipulation (guns): strip CanQuery on wall parts + fire-frame camera snap
-	sa_manip_dist = 30,       -- engage only within this distance of the locked target
-	sa_manip_maxparts = 3,    -- max wall parts to disable CanQuery on
-	sa_peek = false,          -- gun peek: sidestep the character so the muzzle clears cover; shot fires naturally
-	sa_peek_offset = 8,       -- max sidestep studs to search for a clear firing spot
 	-- Triggerbot (OVX port; reuses the silent-aim lock/FOV)
 	tb_enabled = false,
 	tb_npc = true,
@@ -4983,13 +4978,8 @@ UI.TIPS = {
 	sa_fov = "Silent aim field-of-view radius in pixels around the crosshair (screen centre).",
 	sa_mode = "Which silent aim to use: 'Silent aim' (vault: seed-claim, missiles straight at the target) or 'Snap on shot' (OVX: claimId-claim + bow lead arc support). Bow & lead arc only works in Snap on shot mode.",
 	sa_bow = "Bow & lead arc. Only works with Snap on shot — forced off in Silent aim mode. Aims with a ballistic arc, leading moving targets.",
-	sa_bow_lead = "How far ahead of a moving target to aim, 0 disables lead, 1.5 anticipates most. Applies to the bow arc and to gun bullets (lead = velocity x time of flight).",
+	sa_bow_lead = "How far ahead of a moving target to aim, 0 disables lead, 1.5 anticipates most. Only with Bow & lead arc on.",
 	sa_bow_instant = "Bows & crossbows: claim the hit the moment the arrow reaches the predicted point — the same client claim the game itself sends on arrow impact. Requires Silent Aim + Snap on shot + Bow & lead arc. Does nothing on servers that do not trust client claims.",
-	sa_manip = "Bullet Manipulation (guns only): locked + covered target within Manipulation dist — disables CanQuery on up to N wall parts so the client bullet raycast passes through, and snaps the camera at the target for the fire frame only (restored before render, invisible). CanQuery is client-side only: a server-side LOS check can still reject the damage.",
-	sa_manip_dist = "Max camera-to-target distance for Bullet Manipulation to engage.",
-	sa_manip_maxparts = "Max number of blocking parts Bullet Manipulation may strip CanQuery from. Terrain and (other) characters are never touched.",
-	sa_peek = "Gun Peek (guns only): locked + covered target — sidesteps your character so the muzzle clears cover and the shot goes out naturally (no redirect, fires legally, no packet forgery). Falls back to Bullet Manipulation / redirect when no clear sidestep exists. Camera holds on the target while peeked, then snaps back.",
-	sa_peek_offset = "Max studs to sidestep around cover looking for a firing spot (searched in rings of 2 studs).",
 	ka_enabled = "Kill aura: auto-swings the held melee tool at the nearest player/NPC in reach.",
 	w_enabled = "World ESP: draws name + distance for trees, rocks, loot, mobs, vehicles, airdrops etc.",
 	af_enabled = "Auto farm: auto-equips a melee tool and strikes nearby nodes (weakspots first).",
@@ -5939,15 +5929,10 @@ do
 	makeToggle(aimbot, "Target crosshair", "sa_cross")
 	makeToggle(aimbot, "Bow & lead arc", "sa_bow")
 	makeToggle(aimbot, "Trajectory arc", "traj_arc")
-	makeSlider(aimbot, "Bow & gun lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
+	makeSlider(aimbot, "Bow lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
 	makeToggle(aimbot, "Bow instant hit", "sa_bow_instant")
 	makeSlider(aimbot, "Max distance", "sa_max_dist", 0, 5000, 10, "m")
-	makeToggle(aimbot, "Bullet Manipulation", "sa_manip")
-	makeSlider(aimbot, "Manipulation dist", "sa_manip_dist", 5, 100, 5, "m")
-	makeSlider(aimbot, "Manipulation parts", "sa_manip_maxparts", 1, 10, 1, "")
-	makeToggle(aimbot, "Gun Peek", "sa_peek")
-	makeSlider(aimbot, "Peek distance", "sa_peek_offset", 2, 20, 1, "m")
-	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Guns redirect the Fire packet (drop-compensated + lead) and claim Hit after flight; bows bend shared.HeldViewCFrame. Bullet Manipulation: covered target in range — the client bullet raycast is pushed through the blocking wall parts (CanQuery off for one frame) and the camera snaps at the target only between the gun lift and restore. Client-side only — a server LOS check can still reject the shot.")
+	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Firearms redirect Fire/Hit remotes; bows bend shared.HeldViewCFrame.")
 
 	local triggerbot = makeSection(colL, "Triggerbot")
 	makeToggle(triggerbot, "Enabled", "tb_enabled")
@@ -9356,37 +9341,13 @@ end)()
 	local BowRemotes, BowFire, BowLaunch, BowHit
 	-- forward-declared: the Flight hook below needs these (they are assigned
 	-- further down, before any event can fire)
-	local snapMode, sampleVelocity
-	local arrowSpeed, arrowGravity = nil, nil -- gravity resolves: Flight row -> bow tool BulletGravity -> 60
+	local solveLaunch, snapMode, sampleVelocity
+	local arrowSpeed, arrowGravity, arrowDrag = nil, 40, 0
 	local bowFlightHooked = false
 
 	-- latest firearm target, refreshed by the scan loop; the hook reads it
 	local _saTarget = nil
 	local saRedirectAt = 0
-
-	-- claim scheduler: Heartbeat-drained queue, not task.delay — the menu's
-	-- claim callbacks never fired on this executor (silent claims), while
-	-- Heartbeat demonstrably ticks. One queue per SA module instance.
-	local pendingClaims = {}
-	local function queueClaim(delaySec, fn)
-		pendingClaims[#pendingClaims + 1] = { at = os.clock() + math.max(0, tonumber(delaySec) or 0), fn = fn }
-	end
-	local function drainClaims()
-		if #pendingClaims == 0 then return end
-		if not saActive then
-			if type(table.clear) == "function" then table.clear(pendingClaims) else pendingClaims = {} end
-			return
-		end
-		local now = os.clock()
-		for i = #pendingClaims, 1, -1 do
-			if now >= pendingClaims[i].at then
-				local fn = pendingClaims[i].fn
-				table.remove(pendingClaims, i)
-				pcall(fn)
-			end
-		end
-	end
-	trackConnection(RunService.Heartbeat:Connect(drainClaims))
 
 	local function refreshRemotes()
 		if remotesResolved then return true end
@@ -9435,6 +9396,8 @@ end)()
 							if typeof(v2) == "Vector3" and v2.Magnitude > 1 then arrowSpeed = v2.Magnitude end
 							local g2 = d.gravity or d.g
 							if type(g2) == "number" and g2 > 0 then arrowGravity = g2 end
+							local k2 = d.drag or d.k
+							if type(k2) == "number" and k2 >= 0 then arrowDrag = k2 end
 							-- silent-aim instant hit (opt-in): schedule the claim for the
 							-- moment the arrow ARRIVES at the predicted point, so the server
 							-- sees the arrow exactly where the claim lands — same Hit
@@ -9454,8 +9417,9 @@ end)()
 										local livePoint = lock.part.Position
 										local aimPoint = livePoint
 										local spd = v2.Magnitude
-										local grav = (type(arrowGravity) == "number" and arrowGravity) or 60
-										local _, flightT = solveArc(fromPos, livePoint, spd, grav)
+										local grav = (type(arrowGravity) == "number" and arrowGravity) or 40
+										local drag = arrowDrag or 0
+										local dir1, flightT = solveLaunch and solveLaunch(fromPos, livePoint, spd, grav, drag)
 										local lead = tonumber(Flags.sa_bow_lead) or 1
 										if lead > 0 and flightT and flightT > 0 then
 											local plr = (lock.model and Players:GetPlayerFromCharacter(lock.model)) or nil
@@ -9469,12 +9433,12 @@ end)()
 											end
 											if vel.Magnitude > 0.1 then
 												aimPoint = livePoint + Vector3.new(vel.X * flightT * lead, 0, vel.Z * flightT * lead)
-												local nd2, nf2 = solveArc(fromPos, aimPoint, spd, grav)
+												local nd2, nf2 = solveLaunch(fromPos, aimPoint, spd, grav, drag)
 												if nf2 and nf2 > 0 then flightT = nf2 end
 											end
 										end
 										local claimId, part, point, when = row.id, lock.part, aimPoint, math.max((flightT or 0.05), 0.02)
-										queueClaim(when, function()
+										task.delay(when, function()
 											pcall(function()
 												remote:FireServer(claimId, 1, part, point, workspace:GetServerTimeNow())
 											end)
@@ -9509,12 +9473,6 @@ end)()
 		local disp = target - eye
 		local flat = Vector3.new(disp.X, 0, disp.Z)
 		local dh = flat.Magnitude
-		if g <= 1e-6 then
-			-- zero gravity (possible on guns): straight line at the target
-			local d = disp.Magnitude
-			if d < 1e-3 then return nil, nil end
-			return disp.Unit, d / math.max(s, 1e-6)
-		end
 		if dh < 1e-3 then return ((disp.Magnitude > 1e-3 and disp.Unit) or nil), nil end
 		local dy = disp.Y
 		local s2 = s * s
@@ -9526,12 +9484,66 @@ end)()
 		return dir, flightTime
 	end
 
-	-- The game's own integrator (FirearmsClient spawnProjectile, the bolt
-	-- sim and the arrowWhiz parabola) is constant-gravity with NO drag:
-	--   v1 = v + (0, -g*dt, 0) ;  p += (v + v1) * dt / 2
-	-- i.e. an exact parabola, which solveArc above inverts exactly. Do NOT
-	-- reintroduce a drag term unless the game's sim gains one — a drag-aware
-	-- aim direction would make the (drag-free) arrow land short.
+	-- drag-aware launch solver: k <= 0 delegates to the closed form above; with
+	-- drag it finds the low arc by bracketing the flight time and bisecting on
+	-- height(t) - dy, using the exact trajectory the bow client integrates:
+	--   x(t) = s*cos(theta)*(1-e^-kt)/k
+	--   y(t) = -g/k*t + (s*sin(theta) + g/k)*(1-e^-kt)/k
+	solveLaunch = function(eye, target, s, g, k)
+		if not k or k <= 0 then return solveArc(eye, target, s, g) end
+		local disp = target - eye
+		local flat = Vector3.new(disp.X, 0, disp.Z)
+		local dh = flat.Magnitude
+		if dh < 1e-3 then
+			if disp.Magnitude > 1e-3 then return disp.Unit, 0 end
+			return nil
+		end
+		local dy = disp.Y
+		if (k * dh / s) >= 1 then return nil end -- drag bleeds off all reach
+		local tMin = -math.log(1 - k * dh / s) / k
+		local function heightAt(t)
+			local e = math.exp(-k * t)
+			local A = (1 - e) / k
+			local cosT = dh / (s * A)
+			if cosT > 1 or cosT < -1 then return nil end
+			local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
+			return (-g / k) * t + (s * sinT + g / k) * A
+		end
+		local function dirAt(t)
+			local e = math.exp(-k * t)
+			local A = (1 - e) / k
+			local cosT = dh / (s * A)
+			cosT = math.max(0, math.min(1, cosT))
+			local sinT = math.sqrt(math.max(0, 1 - cosT * cosT))
+			local hUnit = Vector3.new(flat.X / dh, 0, flat.Z / dh)
+			return (hUnit * cosT + Vector3.new(0, 1, 0) * sinT).Unit, t
+		end
+		local firstT = tMin + 1e-4
+		local h0 = heightAt(firstT)
+		if not h0 then return nil end
+		local firstF = h0 - dy
+		if firstF >= 0 then return dirAt(firstT) end
+		local tPrev, fPrev, bracket = firstT, firstF, nil
+		local t = firstT + 0.05
+		while t <= 12 do
+			local h = heightAt(t)
+			if h then
+				local f = h - dy
+				if fPrev < 0 and f >= 0 then bracket = { tPrev, t } break end
+				fPrev, tPrev = f, t
+			end
+			t = t + 0.05
+		end
+		if not bracket then return nil end
+		local lo, hi = bracket[1], bracket[2]
+		for _ = 1, 24 do
+			local mid = (lo + hi) * 0.5
+			local h = heightAt(mid)
+			if not h then return nil end
+			if h - dy >= 0 then hi = mid else lo = mid end
+		end
+		return dirAt((lo + hi) * 0.5)
+	end
 
 	-- Rolling velocity sampler: 4-sample average of HRP world position deltas
 	local _velBuf = {}
@@ -9555,39 +9567,6 @@ end)()
 		local sum = Vector3.new(0, 0, 0)
 		for _, v in ipairs(buf.samples) do sum = sum + v end
 		return sum / #buf.samples
-	end
-
-	-- shared solve for the gun hooks: gravity-compensated arc + iterative
-	-- horizontal lead (sa_bow_lead) from -> to the current target.
-	-- Returns dir, flightTime, aimPoint — or nil when the arc cannot reach.
-	local function gunAimSolve(fromPos, tgt, speed, g, lead)
-		local part = tgt and tgt.part
-		local livePoint = (part and part.Parent) and part.Position or (tgt and tgt.point)
-		if not livePoint then return nil end
-		local aimPoint = livePoint
-		local dir, flight = solveArc(fromPos, livePoint, speed, g)
-		if not dir then return nil end
-		if lead and lead > 0 and flight and flight > 0 then
-			local plr = tgt.model and Players:GetPlayerFromCharacter(tgt.model) or nil
-			local vel = plr and sampleVelocity(plr) or Vector3.new(0, 0, 0)
-			if vel.Magnitude < 0.05 then
-				local root = tgt.model and (tgt.model:FindFirstChild("HumanoidRootPart") or tgt.model.PrimaryPart)
-				if root then
-					local okV, av = pcall(function() return root.AssemblyLinearVelocity end)
-					if okV and typeof(av) == "Vector3" then vel = av end
-				end
-			end
-			vel = Vector3.new(vel.X, 0, vel.Z)
-			if vel.Magnitude > 0.1 then
-				for _ = 1, 2 do
-					aimPoint = livePoint + vel * (flight * lead)
-					local nd, nf = solveArc(fromPos, aimPoint, speed, g)
-					if not nd then break end
-					dir, flight = nd, nf
-				end
-			end
-		end
-		return dir, flight, aimPoint
 	end
 
 	-- ray helper: exclude camera/character, target's own parts count as clear
@@ -9617,97 +9596,6 @@ end)()
 			if okDesc and isDesc then return true end
 		end
 		return false
-	end
-
-	-- ── GUN PEEK (sidestep so the muzzle clears cover) ─────────────────────
-	-- OVX gun-peek port, teleport mode. When a covered target is locked and
-	-- sa_peek is on, the Fire hook sidesteps the character during the shot so
-	-- the muzzle clears cover; the shot fires NATURALLY (origin untouched, no
-	-- redirect, no claim suppression) — this frame's shot goes out from home,
-	-- the next ones fire legally from around cover. Teleport only: the Desync
-	-- Peek variant needs OVX's character-desync module, which Hanami does not
-	-- have (and it is marked EXPERIMENTAL / rejected shots in OVX itself).
-	local bpHome, bpPeekPos, bpPeekUntil = nil, nil, 0
-
-	local function gunPeekStop()
-		if not bpHome then return end
-		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-		if hrp then pcall(function() hrp.CFrame = bpHome end) end
-		bpHome, bpPeekPos, bpPeekUntil = nil, nil, 0
-	end
-
-	-- sidestep candidate with a clear line from the future eye to the aim point
-	local function gunPeekFind(tgt, eye)
-		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-		if not hrp then return nil end
-		local aimPoint = (tgt.part and tgt.part.Parent and tgt.part.Position) or tgt.point
-		local eyeUp = eye.Y - hrp.Position.Y
-		local maxBend = tonumber(Flags.sa_peek_offset) or 8
-		local r = 2
-		while r <= maxBend do
-			for i = 0, 11 do
-				local ang = (i / 12) * math.pi * 2
-				local cand = hrp.Position + Vector3.new(math.cos(ang) * r, 0, math.sin(ang) * r)
-				if rayClear(cand + Vector3.new(0, eyeUp, 0), aimPoint, tgt.model) then return cand end
-			end
-			r = r + 2
-		end
-		return nil
-	end
-
-	-- returns true when the peek is (now) active for this shot; false when no
-	-- clear sidestep exists (caller falls back to manipulation / redirect)
-	local function gunPeekStart(tgt, eye)
-		if bpHome then
-			-- already peeked: extend the window
-			bpPeekUntil = os.clock() + 0.3
-			return true
-		end
-		local cand = gunPeekFind(tgt, eye)
-		if not cand then return false end
-		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-		if not hrp then return false end
-		bpHome = hrp.CFrame
-		bpPeekPos = cand
-		bpPeekUntil = os.clock() + 0.3
-		pcall(function() hrp.CFrame = CFrame.new(cand) * bpHome.Rotation end)
-		return true
-	end
-
-	-- hold the peek until the window lapses or the lock drops
-	trackConnection(RunService.Heartbeat:Connect(function()
-		if not bpHome then return end
-		local tgt = _saTarget
-		if os.clock() > bpPeekUntil or not (tgt and tgt.part and tgt.part.Parent) then
-			gunPeekStop()
-			return
-		end
-		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-		if not hrp then
-			gunPeekStop()
-			return
-		end
-		pcall(function() hrp.CFrame = CFrame.new(bpPeekPos) * bpHome.Rotation end)
-	end))
-	trackConnection({ Disconnect = gunPeekStop })
-
-	-- camera holds the crosshair on the locked target while peeked
-	if type(RunService.BindToRenderStep) == "function" then
-		local ok = pcall(function()
-			RunService:BindToRenderStep("HanamiSAPeekCam", Enum.RenderPriority.Camera.Value + 1, function()
-				if not bpHome then return end
-				local tgt = _saTarget
-				local cam = workspace and workspace.CurrentCamera
-				if cam and tgt and tgt.part and tgt.part.Parent then
-					pcall(function() cam.CFrame = CFrame.lookAt(cam.CFrame.Position, tgt.part.Position) end)
-				end
-			end)
-		end)
-		if ok then
-			trackConnection({ Disconnect = function()
-				pcall(function() RunService:UnbindFromRenderStep("HanamiSAPeekCam") end)
-			end })
-		end
 	end
 
 	-- target acquisition shared by both modes (live position is re-read at fire time)
@@ -10010,7 +9898,7 @@ end)()
 			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe")
 		if not isBowTool then arcHide(); return end
 		local speed = tonumber(tool:GetAttribute("BulletSpeed")) or arrowSpeed or 175
-		local g = arrowGravity or tonumber(tool:GetAttribute("BulletGravity")) or 60
+		local g = arrowGravity or 40
 		local base = cam.CFrame.Position
 		local part = tgt.part
 		local lead = tonumber(Flags.sa_bow_lead) or 1
@@ -10023,10 +9911,10 @@ end)()
 			local t = (aim - base).Magnitude / math.max(speed, 1)
 			aim = part.Position + vel * (lead * t)
 		end
-		local dir = solveArc(base, aim, speed, g)
+		local dir = solveLaunch(base, aim, speed, g, arrowDrag or 0)
 		if not dir and vel.Magnitude > 0.1 then
 			aim = part.Position
-			dir = solveArc(base, aim, speed, g)
+			dir = solveLaunch(base, aim, speed, g, arrowDrag or 0)
 		end
 		if not dir then arcHide(); return end
 		local v0 = dir * speed
@@ -10154,9 +10042,6 @@ end)()
 	local function bowHeldView(cf)
 		local orig = bowOrigHV
 		local passthrough = function() return orig and orig(cf) or nil end
-		-- guns MUST NOT bend HeldViewCFrame: the gun's projectile direction is
-		-- an explicit packet field (Fire a[2]), not a HeldViewCFrame read —
-		-- bending it only broke the fire path. Gun SA lives in the packet hook.
 		if not (saActive and Flags.sa_enabled and snapMode() and Flags.sa_bow) then
 			return passthrough()
 		end
@@ -10169,11 +10054,9 @@ end)()
 		if not (tgt and tgt.part and tgt.part.Parent) then return passthrough() end
 		local base = passthrough()
 		if typeof(base) ~= "CFrame" then base = cf end
-		local speed = tonumber(tool:GetAttribute("BulletSpeed")) or arrowSpeed or 175
-		local g = arrowGravity or tonumber(tool:GetAttribute("BulletGravity")) or 60
 		local livePoint = tgt.part.Position
 		local aimPoint = livePoint
-		local dir, flight = solveArc(base.Position, livePoint, speed, g)
+		local dir, flight = solveLaunch(base.Position, livePoint, arrowSpeed or 175, arrowGravity or 40, arrowDrag or 0)
 		if not dir then return base end
 		local lead = tonumber(Flags.sa_bow_lead) or 1
 		if lead > 0 and flight and flight > 0 then
@@ -10186,7 +10069,7 @@ end)()
 			if vel.Magnitude > 0.1 then
 				for _ = 1, 2 do
 					aimPoint = livePoint + Vector3.new(vel.X * flight * lead, 0, vel.Z * flight * lead)
-					local nd, nf = solveArc(base.Position, aimPoint, speed, g)
+					local nd, nf = solveLaunch(base.Position, aimPoint, arrowSpeed or 175, arrowGravity or 40, arrowDrag or 0)
 					if not nd then break end
 					dir, flight = nd, nf
 				end
@@ -10273,44 +10156,6 @@ pcall(installBowHeldView)
 		if Flags.pkt_nospread then pcall(pktHook) end
 	end))
 
-	-- gun SA range limit: while SA is on and a gun is held, raise the tool's
-	-- Range attribute so the local projectile doesn't despawn at stock range
-	-- before reaching the target (spawnProjectile reads it for the lifetime).
-	-- Client-side only; restored when SA toggles off, on tool swap, or unload.
-	local gunRangeOrig, gunRangeTool = {}, nil
-	local function restoreGunRanges(except)
-		for tool, orig in pairs(gunRangeOrig) do
-			if tool ~= except then
-				pcall(function()
-					if orig == false then
-						tool:SetAttribute("Range", nil)
-					else
-						tool:SetAttribute("Range", orig)
-					end
-				end)
-				gunRangeOrig[tool] = nil
-			end
-		end
-		if gunRangeTool ~= except then gunRangeTool = nil end
-	end
-	trackConnection(RunService.Heartbeat:Connect(function()
-		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-		local isGun = tool and tool:GetAttribute("GunId") ~= nil
-		if Flags.sa_enabled and saActive and tool and isGun then
-			if gunRangeTool ~= tool then restoreGunRanges(tool) end
-			if gunRangeOrig[tool] == nil then
-				gunRangeOrig[tool] = tool:GetAttribute("Range") or false
-			end
-			if tool:GetAttribute("Range") ~= 100000 then
-				pcall(function() tool:SetAttribute("Range", 100000) end)
-			end
-			gunRangeTool = tool
-		else
-			restoreGunRanges(nil)
-		end
-	end))
-	trackConnection({ Disconnect = function() restoreGunRanges(nil) end })
-
 		-- ── firearms redirect hook (both modes share one __namecall hook) ────────
 	if type(hookmetamethod) == "function" and type(newcclosure) == "function"
 		and type(getnamecallmethod) == "function" then
@@ -10328,35 +10173,18 @@ pcall(installBowHeldView)
 						local a = { ... }
 						local tgt = _saTarget
 						if tgt and typeof(a[1]) == "Vector3" then
-							-- GUN PEEK: covered target -> sidestep the character so
-							-- the muzzle clears cover. This shot fires NATURALLY
-							-- (origin untouched, no redirect) — the next shots fire
-							-- legally from around cover. No clear sidestep -> fall
-							-- through to manipulation / redirect instead.
-							do
-								local livePoint = (tgt.part and tgt.part.Parent and tgt.part.Position) or tgt.point
-								if Flags.sa_peek and typeof(livePoint) == "Vector3"
-									and not rayClear(a[1], livePoint, tgt.model) then
-									if gunPeekStart(tgt, a[1]) then
-										saRedirectAt = os.clock()
-										return old(self, ...)
-									end
-								end
-							end
-							-- guns: real projectiles — redirect along the compensated
-							-- arc solve (lead included); claim after actual flight time.
+							-- OVX (firearms block): guns are instant-hit; redirect the
+							-- direction, claim with the packet's claim id after flight.
 							-- vault: claim with the a[3] seed instead; skip when the
 							-- packet origin sits on the target point (vault's 1e-3 guard).
-							local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-							local gunSpeed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1000
-							local gunGrav = 60
-							if tool then local gg = tonumber(tool:GetAttribute("BulletGravity")); if gg then gunGrav = gg end end
-							local lead = tonumber(Flags.sa_bow_lead) or 1
-							local sDir, flightT, sAim = gunAimSolve(a[1], tgt, gunSpeed, gunGrav, lead)
 							local aimPart, aimPoint, claimId
 							if snapMode() then
 								aimPart = tgt.part
-								aimPoint = sAim or ((aimPart and aimPart.Parent) and aimPart.Position) or tgt.point
+								if aimPart and aimPart.Parent then
+									aimPoint = aimPart.Position   -- live read: stale scan pos can't miss
+								else
+									aimPoint = tgt.point
+								end
 								-- the client's claim counter rides in a[4].id — claims
 								-- must quote THAT id; the seed (a[3]) is not one
 								local claim = a[4]
@@ -10365,27 +10193,29 @@ pcall(installBowHeldView)
 							else
 							aimPart = tgt.part
 							if (a[1] - tgt.point).Magnitude > 1e-3 then
-								aimPoint = sAim or tgt.point
+								aimPoint = tgt.point
 								pendingId = a[3]
 								claimId = a[3]
 							end
 						end
 						if aimPoint then
-							a[2] = sDir or (aimPoint - a[1]).Unit
+							a[2] = (aimPoint - a[1]).Unit
 							saRedirectAt = os.clock()
 							local ret = old(self, unpack(a))
-							local travel = flightT or ((aimPoint - a[1]).Magnitude / math.max(gunSpeed, 1))
+							local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+							local speed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1e4
+							local travel = (aimPoint - a[1]).Magnitude / math.max(speed, 1)
 							if claimId ~= nil then
 								-- a real bullet takes time to arrive; claiming on the same
 								-- frame is rejected past ~600m. Delay by travel time.
-							local claim, part, point = claimId, aimPart, aimPoint
-							queueClaim(travel, function()
-								firingOwn = true
-								pcall(function()
-									HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
+								local claim, part, point = claimId, aimPart, aimPoint
+								task.delay(travel, function()
+									firingOwn = true
+									pcall(function()
+										HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
+									end)
+									firingOwn = false
 								end)
-								firingOwn = false
-							end)
 							end
 							return ret
 						end
@@ -10567,124 +10397,6 @@ pcall(installBowHeldView)
 			clicking = false
 		end })
 	end
-	-- ── BULLET MANIPULATION (CanQuery wall penetration) — guns only ────────
-	-- Port of the manip-v2 module. Per frame, windowing the game's gun STEP:
-	--   priority 102: locked + covered + within Manipulation dist -> disable
-	--     CanQuery on the blocking parts between camera and target (up to
-	--     sa_manip_maxparts), then snap the camera at the target point.
-	--   priority 104: restore the camera CFrame and all CanQuery flags.
-	-- The gun's own client raycast (running between 102 and 104) then passes
-	-- through the disabled parts and hits the target. The camera restores
-	-- before the frame renders, so the snap is never visible. CanQuery is
-	-- client-side only — a server LOS check will still reject the damage.
-	do
-		local manipParams = nil
-		pcall(function()
-			local p = RaycastParams.new()
-			p.FilterType = Enum.RaycastFilterType.Exclude
-			p.IgnoreWater = true
-			manipParams = p
-		end)
-		local manipDisabled = {} -- { { part = BasePart, original = bool }, ... }
-		local manipCamera, manipSnapCF = nil, nil
-
-		local function manipIsCharacterPart(inst)
-			local ancestor = inst and inst.Parent
-			local hops = 0
-			while ancestor and hops < 12 do
-				hops = hops + 1
-				local ok, has = pcall(function()
-					return ancestor:FindFirstChildOfClass("Humanoid") ~= nil
-				end)
-				if ok and has then return true end
-				ancestor = ancestor.Parent
-			end
-			return false
-		end
-
-		local function manipRestore()
-			for i = #manipDisabled, 1, -1 do
-				local entry = manipDisabled[i]
-				pcall(function() entry.part.CanQuery = entry.original end)
-				manipDisabled[i] = nil
-			end
-			if manipCamera and manipSnapCF then
-				pcall(function() manipCamera.CFrame = manipSnapCF end)
-			end
-			manipCamera, manipSnapCF = nil, nil
-		end
-
-		local function manipClearPath(origin, targetPos, targetModel)
-			if not manipParams then return false end
-			local maxParts = tonumber(Flags.sa_manip_maxparts) or 3
-			local filt = { lp.Character }
-			if targetModel then filt[#filt + 1] = targetModel end
-			pcall(function() manipParams.FilterDescendantsInstances = filt end)
-			local dir = targetPos - origin
-			local count = 0
-			for _ = 1, maxParts + 2 do
-				if count >= maxParts then return false end
-				local result
-				local ok = pcall(function() result = workspace:Raycast(origin, dir, manipParams) end)
-				if not ok then return false end
-				if result == nil then return true end -- clear LOS after disabling
-				local inst = result.Instance
-				if not inst then return false end
-				local okA, isBase = pcall(function() return inst:IsA("BasePart") end)
-				if not (okA and isBase) then return false end
-				local okT, isTerr = pcall(function() return inst:IsA("Terrain") end)
-				if okT and isTerr then return false end
-				if manipIsCharacterPart(inst) then return false end
-				manipDisabled[#manipDisabled + 1] = { part = inst, original = inst.CanQuery }
-				pcall(function() inst.CanQuery = false end)
-				count = count + 1
-			end
-			return false
-		end
-
-		local function manipSnap()
-			if not (saActive and Flags.sa_enabled and Flags.sa_manip) then return end
-			local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-			if not tool or tool:GetAttribute("GunId") == nil then return end
-			local tgt = _saTarget
-			if not (tgt and tgt.part and tgt.part.Parent) then return end
-			local cam = workspace and workspace.CurrentCamera
-			if not cam then return end
-			local point = tgt.point or tgt.part.Position
-			local origin = cam.CFrame.Position
-			local maxDist = tonumber(Flags.sa_manip_dist) or 30
-			if (point - origin).Magnitude > maxDist then return end
-			if rayClear(origin, point, tgt.model) then return end -- uncovered: nothing to penetrate
-			if manipClearPath(origin, point, tgt.model) then
-				manipCamera = cam
-				manipSnapCF = cam.CFrame
-				pcall(function() cam.CFrame = CFrame.lookAt(origin, point) end)
-			else
-				manipRestore() -- terrain/character blocker: undo whatever we disabled
-			end
-		end
-
-		local SNAP_BIND, RESTORE_BIND = "HanamiSAManipSnap", "HanamiSAManipRestore"
-		local bound = false
-		if type(RunService.BindToRenderStep) == "function" then
-			local ok1 = pcall(function() RunService:BindToRenderStep(SNAP_BIND, 102, manipSnap) end)
-			local ok2 = pcall(function() RunService:BindToRenderStep(RESTORE_BIND, 104, manipRestore) end)
-			bound = ok1 and ok2
-		end
-		if not bound then
-			trackConnection(RunService.RenderStepped:Connect(function()
-				manipSnap()
-				manipRestore()
-			end))
-		else
-			trackConnection({ Disconnect = function()
-				pcall(function() RunService:UnbindFromRenderStep(SNAP_BIND) end)
-				pcall(function() RunService:UnbindFromRenderStep(RESTORE_BIND) end)
-				manipRestore()
-			end })
-		end
-	end
-
 	trackConnection({ Disconnect = function()
 		-- make the whole aim path inert: hooks stay installed but no-op, so a
 		-- re-executed copy of the menu can't double-redirect packets
