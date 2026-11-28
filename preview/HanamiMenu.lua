@@ -472,6 +472,7 @@ local DEFAULTS = {
 	hit_marker_enabled = true,
 	menu_scale = 1,
 	notify_scale = 1,
+	hit_marker_scale = 1,
 	ui_width = 580,
 	ui_height = 640,
 	watermark = true,
@@ -1987,7 +1988,7 @@ local function showUnloaded()
 end
 
 -- disable every feature flag (menu/system flags keep their state)
-local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true }
+local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_scale = true }
 local function disableAllFeatures()
 	local count = 0
 	for name, default in pairs(DEFAULTS) do
@@ -2004,8 +2005,8 @@ do
 	local hitMarker = new("Frame", {
 	Name = "HitMarker",
 	Parent = screenGui,
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.66, 0),
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(0.92, 0, 0.70, 0),
 	Size = UDim2.fromOffset(284, 40),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
@@ -2119,6 +2120,9 @@ do
 		end
 		return name, HIT_PARTS[math.random(1, #HIT_PARTS)], math.random(15, 95)
 	end
+	local function hitUserScale()
+		return clamp(tonumber(Flags.hit_marker_scale) or 1, 0.7, 1.6)
+	end
 	local hitMarkerToken = 0
 	local function fireHitMarker(a, b, c)
 		local force = (a == true)
@@ -2146,8 +2150,9 @@ do
 		for _, bar in ipairs(hitBars) do
 			bar.BackgroundTransparency = 0
 		end
-		hitScale.Scale = 1.35
-		tween(hitScale, { Scale = 1 }, 0.28, Enum.EasingStyle.Quad)
+		local us = hitUserScale()
+		hitScale.Scale = 1.35 * us
+		tween(hitScale, { Scale = us }, 0.28, Enum.EasingStyle.Quad)
 		for _, bar in ipairs(hitBars) do
 			tween(bar, { BackgroundTransparency = 1 }, 0.5, Enum.EasingStyle.Quad)
 		end
@@ -2170,6 +2175,11 @@ do
 		Hanami._hitMarkersFired = (Hanami._hitMarkersFired or 0) + 1
 	end
 	Hanami.HitMarker = fireHitMarker
+	syncs[#syncs + 1] = function()
+		if not hitMarker.Visible then
+			hitScale.Scale = clamp(tonumber(Flags.hit_marker_scale) or 1, 0.7, 1.6)
+		end
+	end
 end
 
 -- ============ row builders (gamesense chrome) ============
@@ -2792,6 +2802,7 @@ do
 
 	local hitmarkers = makeSection(colR, "Hit markers")
 	makeToggle(hitmarkers, "Hit markers", "hit_marker_enabled")
+	makeSlider(hitmarkers, "Hit marker size", "hit_marker_scale", 0.7, 1.6, 0.05, "x")
 	makeButton(hitmarkers, "Test hit marker", function()
 		Hanami.HitMarker(true)
 	end)
