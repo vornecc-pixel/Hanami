@@ -4978,7 +4978,7 @@ UI.TIPS = {
 	sa_fov = "Silent aim field-of-view radius in pixels around the crosshair (screen centre).",
 	sa_mode = "Which silent aim to use: 'Silent aim' (vault: seed-claim, missiles straight at the target) or 'Snap on shot' (OVX: claimId-claim + bow lead arc support). Bow & lead arc only works in Snap on shot mode.",
 	sa_bow = "Bow & lead arc. Only works with Snap on shot — forced off in Silent aim mode. Aims with a ballistic arc, leading moving targets.",
-	sa_bow_lead = "How far ahead of a moving target to aim, 0 disables lead, 1.5 anticipates most. Only with Bow & lead arc on.",
+	sa_bow_lead = "How far ahead of a moving target to aim, 0 disables lead, 1.5 anticipates most. Applies to the bow arc and to gun bullets (lead = velocity x time of flight).",
 	sa_bow_instant = "Bows & crossbows: claim the hit the moment the arrow reaches the predicted point — the same client claim the game itself sends on arrow impact. Requires Silent Aim + Snap on shot + Bow & lead arc. Does nothing on servers that do not trust client claims.",
 	ka_enabled = "Kill aura: auto-swings the held melee tool at the nearest player/NPC in reach.",
 	w_enabled = "World ESP: draws name + distance for trees, rocks, loot, mobs, vehicles, airdrops etc.",
@@ -5929,10 +5929,10 @@ do
 	makeToggle(aimbot, "Target crosshair", "sa_cross")
 	makeToggle(aimbot, "Bow & lead arc", "sa_bow")
 	makeToggle(aimbot, "Trajectory arc", "traj_arc")
-	makeSlider(aimbot, "Bow lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
+	makeSlider(aimbot, "Bow & gun lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
 	makeToggle(aimbot, "Bow instant hit", "sa_bow_instant")
 	makeSlider(aimbot, "Max distance", "sa_max_dist", 0, 5000, 10, "m")
-	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Firearms redirect Fire/Hit remotes; bows bend shared.HeldViewCFrame.")
+	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Guns bend shared.HeldViewCFrame (drop-compensated, led) and redirect Fire/Hit remotes; bows bend shared.HeldViewCFrame.")
 
 	local triggerbot = makeSection(colL, "Triggerbot")
 	makeToggle(triggerbot, "Enabled", "tb_enabled")
@@ -9470,6 +9470,12 @@ end)()
 		local disp = target - eye
 		local flat = Vector3.new(disp.X, 0, disp.Z)
 		local dh = flat.Magnitude
+		if g <= 1e-6 then
+			-- zero gravity (possible on guns): straight line at the target
+			local d = disp.Magnitude
+			if d < 1e-3 then return nil, nil end
+			return disp.Unit, d / math.max(s, 1e-6)
+		end
 		if dh < 1e-3 then return ((disp.Magnitude > 1e-3 and disp.Unit) or nil), nil end
 		local dy = disp.Y
 		local s2 = s * s
@@ -9510,6 +9516,39 @@ end)()
 		local sum = Vector3.new(0, 0, 0)
 		for _, v in ipairs(buf.samples) do sum = sum + v end
 		return sum / #buf.samples
+	end
+
+	-- shared solve for the gun hooks: gravity-compensated arc + iterative
+	-- horizontal lead (sa_bow_lead) from -> to the current target.
+	-- Returns dir, flightTime, aimPoint — or nil when the arc cannot reach.
+	local function gunAimSolve(fromPos, tgt, speed, g, lead)
+		local part = tgt and tgt.part
+		local livePoint = (part and part.Parent) and part.Position or (tgt and tgt.point)
+		if not livePoint then return nil end
+		local aimPoint = livePoint
+		local dir, flight = solveArc(fromPos, livePoint, speed, g)
+		if not dir then return nil end
+		if lead and lead > 0 and flight and flight > 0 then
+			local plr = tgt.model and Players:GetPlayerFromCharacter(tgt.model) or nil
+			local vel = plr and sampleVelocity(plr) or Vector3.new(0, 0, 0)
+			if vel.Magnitude < 0.05 then
+				local root = tgt.model and (tgt.model:FindFirstChild("HumanoidRootPart") or tgt.model.PrimaryPart)
+				if root then
+					local okV, av = pcall(function() return root.AssemblyLinearVelocity end)
+					if okV and typeof(av) == "Vector3" then vel = av end
+				end
+			end
+			vel = Vector3.new(vel.X, 0, vel.Z)
+			if vel.Magnitude > 0.1 then
+				for _ = 1, 2 do
+					aimPoint = livePoint + vel * (flight * lead)
+					local nd, nf = solveArc(fromPos, aimPoint, speed, g)
+					if not nd then break end
+					dir, flight = nd, nf
+				end
+			end
+		end
+		return dir, flight, aimPoint
 	end
 
 	-- ray helper: exclude camera/character, target's own parts count as clear
@@ -9985,13 +10024,29 @@ end)()
 	local function bowHeldView(cf)
 		local orig = bowOrigHV
 		local passthrough = function() return orig and orig(cf) or nil end
-		if not (saActive and Flags.sa_enabled and snapMode() and Flags.sa_bow) then
+		if not (saActive and Flags.sa_enabled) then
 			return passthrough()
 		end
 		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		local isGun = tool and tool:GetAttribute("GunId") ~= nil
 		local isBow = tool and (tool:GetAttribute("BowStyle") ~= nil
 			or tool.Name == "Hunting Bow" or tool.Name == "Compound Bow"
 			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe")
+		if isGun then
+			-- guns: bend the view along the compensated arc so the projectile,
+			-- the viewmodel and the claim all agree (lead included)
+			local tgt = _saTarget
+			if not (tgt and tgt.part and tgt.part.Parent) then return passthrough() end
+			local base = passthrough()
+			if typeof(base) ~= "CFrame" then base = cf end
+			local speed = tonumber(tool:GetAttribute("BulletSpeed")) or 1000
+			local g = tonumber(tool:GetAttribute("BulletGravity")) or 60
+			local lead = tonumber(Flags.sa_bow_lead) or 1
+			local dir = gunAimSolve(base.Position, tgt, speed, g, lead)
+			if not dir then return base end
+			return CFrame.lookAt(base.Position, base.Position + dir)
+		end
+		if not (snapMode() and Flags.sa_bow) then return passthrough() end
 		if not isBow then return passthrough() end
 		local tgt = _saTarget
 		if not (tgt and tgt.part and tgt.part.Parent) then return passthrough() end
@@ -10101,6 +10156,44 @@ pcall(installBowHeldView)
 		if Flags.pkt_nospread then pcall(pktHook) end
 	end))
 
+	-- gun SA range limit: while SA is on and a gun is held, raise the tool's
+	-- Range attribute so the local projectile doesn't despawn at stock range
+	-- before reaching the target (spawnProjectile reads it for the lifetime).
+	-- Client-side only; restored when SA toggles off, on tool swap, or unload.
+	local gunRangeOrig, gunRangeTool = {}, nil
+	local function restoreGunRanges(except)
+		for tool, orig in pairs(gunRangeOrig) do
+			if tool ~= except then
+				pcall(function()
+					if orig == false then
+						tool:SetAttribute("Range", nil)
+					else
+						tool:SetAttribute("Range", orig)
+					end
+				end)
+				gunRangeOrig[tool] = nil
+			end
+		end
+		if gunRangeTool ~= except then gunRangeTool = nil end
+	end
+	trackConnection(RunService.Heartbeat:Connect(function()
+		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		local isGun = tool and tool:GetAttribute("GunId") ~= nil
+		if Flags.sa_enabled and saActive and tool and isGun then
+			if gunRangeTool ~= tool then restoreGunRanges(tool) end
+			if gunRangeOrig[tool] == nil then
+				gunRangeOrig[tool] = tool:GetAttribute("Range") or false
+			end
+			if tool:GetAttribute("Range") ~= 100000 then
+				pcall(function() tool:SetAttribute("Range", 100000) end)
+			end
+			gunRangeTool = tool
+		else
+			restoreGunRanges(nil)
+		end
+	end))
+	trackConnection({ Disconnect = function() restoreGunRanges(nil) end })
+
 		-- ── firearms redirect hook (both modes share one __namecall hook) ────────
 	if type(hookmetamethod) == "function" and type(newcclosure) == "function"
 		and type(getnamecallmethod) == "function" then
@@ -10118,18 +10211,20 @@ pcall(installBowHeldView)
 						local a = { ... }
 						local tgt = _saTarget
 						if tgt and typeof(a[1]) == "Vector3" then
-							-- OVX (firearms block): guns are instant-hit; redirect the
-							-- direction, claim with the packet's claim id after flight.
+							-- guns: real projectiles — redirect along the compensated
+							-- arc solve (lead included); claim after actual flight time.
 							-- vault: claim with the a[3] seed instead; skip when the
 							-- packet origin sits on the target point (vault's 1e-3 guard).
+							local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+							local gunSpeed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1000
+							local gunGrav = 60
+							if tool then local gg = tonumber(tool:GetAttribute("BulletGravity")); if gg then gunGrav = gg end end
+							local lead = tonumber(Flags.sa_bow_lead) or 1
+							local sDir, flightT, sAim = gunAimSolve(a[1], tgt, gunSpeed, gunGrav, lead)
 							local aimPart, aimPoint, claimId
 							if snapMode() then
 								aimPart = tgt.part
-								if aimPart and aimPart.Parent then
-									aimPoint = aimPart.Position   -- live read: stale scan pos can't miss
-								else
-									aimPoint = tgt.point
-								end
+								aimPoint = sAim or ((aimPart and aimPart.Parent) and aimPart.Position) or tgt.point
 								-- the client's claim counter rides in a[4].id — claims
 								-- must quote THAT id; the seed (a[3]) is not one
 								local claim = a[4]
@@ -10138,18 +10233,16 @@ pcall(installBowHeldView)
 							else
 							aimPart = tgt.part
 							if (a[1] - tgt.point).Magnitude > 1e-3 then
-								aimPoint = tgt.point
+								aimPoint = sAim or tgt.point
 								pendingId = a[3]
 								claimId = a[3]
 							end
 						end
 						if aimPoint then
-							a[2] = (aimPoint - a[1]).Unit
+							a[2] = sDir or (aimPoint - a[1]).Unit
 							saRedirectAt = os.clock()
 							local ret = old(self, unpack(a))
-							local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-							local speed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1e4
-							local travel = (aimPoint - a[1]).Magnitude / math.max(speed, 1)
+							local travel = flightT or ((aimPoint - a[1]).Magnitude / math.max(gunSpeed, 1))
 							if claimId ~= nil then
 								-- a real bullet takes time to arrive; claiming on the same
 								-- frame is rejected past ~600m. Delay by travel time.
