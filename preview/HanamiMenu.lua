@@ -9349,6 +9349,29 @@ end)()
 	local _saTarget = nil
 	local saRedirectAt = 0
 
+	-- claim scheduler: Heartbeat-drained queue — reliable on executors where
+	-- task.delay callbacks never fire; claims are dropped on unload
+	local pendingClaims = {}
+	local function queueClaim(delaySec, fn)
+		pendingClaims[#pendingClaims + 1] = { at = os.clock() + math.max(0, tonumber(delaySec) or 0), fn = fn }
+	end
+	local function drainClaims()
+		if #pendingClaims == 0 then return end
+		if not saActive then
+			if type(table.clear) == "function" then table.clear(pendingClaims) else pendingClaims = {} end
+			return
+		end
+		local now = os.clock()
+		for i = #pendingClaims, 1, -1 do
+			if now >= pendingClaims[i].at then
+				local fn = pendingClaims[i].fn
+				table.remove(pendingClaims, i)
+				pcall(fn)
+			end
+		end
+	end
+	trackConnection(RunService.Heartbeat:Connect(drainClaims))
+
 	local function refreshRemotes()
 		if remotesResolved then return true end
 		if not RS then return false end
@@ -9683,6 +9706,20 @@ end)()
 		return (ok and m and Vector2.new(m.X or 0, m.Y or 0)) or Vector2.new(0, 0)
 	end
 
+	-- equipped gun snapshot: name + live attributes (Range/BulletSpeed/Gravity).
+	-- Every bullet gun in the dump carries GunId, all bullet guns use G=35,
+	-- Crossbow G=18, Nailgun G=30 — read at runtime, never hardcoded.
+	local function equippedGun()
+		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+		if not tool then return nil end
+		local gid = tool:GetAttribute("GunId")
+		if gid == nil then return nil end
+		local range = tonumber(tool:GetAttribute("Range")) or 700
+		local speed = tonumber(tool:GetAttribute("BulletSpeed")) or 1071
+		local grav = tonumber(tool:GetAttribute("BulletGravity")) or 35
+		return { name = tool.Name, range = range, speed = speed, gravity = grav, tool = tool }
+	end
+
 	local function getTarget()
 		local ws = workspace
 		if not ws then return nil end
@@ -9692,7 +9729,8 @@ end)()
 		local fov = tonumber(Flags.sa_fov) or 90
 		local maxd = tonumber(Flags.sa_max_dist) or 0
 		local teamChk = Flags.sa_team_check
-		local bone = tostring(Flags.sa_bone or "Head")
+		-- guns always aim the Head (per spec); bows keep the dropdown choice
+		local bone = equippedGun() and "Head" or tostring(Flags.sa_bone or "Head")
 		local lchar = lp.Character
 		local lhrp = lchar and lchar:FindFirstChild("HumanoidRootPart")
 		local best, bestD = nil, fov
@@ -9759,6 +9797,13 @@ end)()
 	})
 	new("UICorner", { Parent = fovRing, CornerRadius = UDim.new(1, 0) })
 	new("UIStroke", { Parent = fovRing, Color = Color3.fromRGB(255, 255, 255), Thickness = 1.25, Transparency = 0.3 })
+	-- gun range readout: always visible under the FOV ring while SA is on and a gun is equipped
+	local saRangeText = new("TextLabel", {
+		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.fromOffset(360, 20), BackgroundTransparency = 1,
+		Font = Enum.Font.Code, TextSize = 14, Text = "",
+		Visible = false, ZIndex = hudLayer0,
+	})
 	local snapLineF = new("Frame", {
 		Parent = espLayer, AnchorPoint = Vector2.new(0.5, 0.5),
 		Size = UDim2.fromOffset(0, 2),
@@ -9974,6 +10019,7 @@ end)()
 				fovRing.Visible = false
 				hideLineOverlays()
 				arcHide()
+				if saRangeText then saRangeText.Visible = false end
 				_saTarget = nil
 				return
 			end
@@ -10032,6 +10078,33 @@ end)()
 			else
 				hideLineOverlays()
 			end
+			-- gun readout: ALWAYS shown under the FOV ring while SA is on + a gun
+			-- is equipped — IN/OUT RANGE from the equipped gun's Range vs the
+			-- locked head's distance (green/red); neutral gun card when idle
+			pcall(function()
+				local g = equippedGun()
+				local cam2 = workspace and workspace.CurrentCamera
+				if not (g and cam2) then
+					saRangeText.Visible = false
+					return
+				end
+				local tgtR = _saTarget
+				local msg, col
+				if tgtR and tgtR.part and tgtR.part.Parent then
+					local headPart = (tgtR.model and tgtR.model:FindFirstChild("Head")) or tgtR.part
+					local d = (cam2.CFrame.Position - headPart.Position).Magnitude
+					local inRange = d <= g.range
+					msg = string.format("%s   %s   %dm / %dm", inRange and "IN RANGE" or "OUT OF RANGE", g.name, math.floor(d), math.floor(g.range))
+					col = inRange and Color3.fromRGB(60, 255, 60) or Color3.fromRGB(255, 60, 60)
+				else
+					msg = string.format("%s   %dm   HEAD", g.name, math.floor(g.range))
+					col = Color3.fromRGB(200, 200, 210)
+				end
+				saRangeText.Text = msg
+				saRangeText.TextColor3 = col
+				saRangeText.Position = UDim2.fromOffset(centerPt.X, centerPt.Y + fov + 14)
+				saRangeText.Visible = true
+			end)
 			pcall(drawArc)
 		end))
 	end
@@ -10173,52 +10246,82 @@ pcall(installBowHeldView)
 						local a = { ... }
 						local tgt = _saTarget
 						if tgt and typeof(a[1]) == "Vector3" then
-							-- OVX (firearms block): guns are instant-hit; redirect the
-							-- direction, claim with the packet's claim id after flight.
-							-- vault: claim with the a[3] seed instead; skip when the
-							-- packet origin sits on the target point (vault's 1e-3 guard).
-							local aimPart, aimPoint, claimId
-							if snapMode() then
-								aimPart = tgt.part
-								if aimPart and aimPart.Parent then
-									aimPoint = aimPart.Position   -- live read: stale scan pos can't miss
-								else
-									aimPoint = tgt.point
+							-- GUN (drop-compensated): exact low-arc solve from the
+							-- packet origin to the head, lead-converged. Beyond the
+							-- equipped gun's Range the packet passes through untouched
+							-- — the limit is never exceeded. Claim after the solved
+							-- flight time: snap mode quotes the packet's claim id
+							-- (a[4].id), vault mode quotes the seed (a[3]).
+							local g = equippedGun()
+							local origin = a[1]
+							local head = tgt.model and tgt.model:FindFirstChild("Head")
+							local aimPart = (head and head:IsA("BasePart") and head) or tgt.part
+							local livePoint = (aimPart and aimPart.Parent and aimPart.Position) or tgt.point
+							local dist = (livePoint - origin).Magnitude
+							if g and dist > g.range + 1e-3 then
+								return old(self, ...) -- out of the gun's limit: untouched
+							end
+							local gunSpeed = (g and g.speed) or 1000
+							local gunGrav = (g and g.gravity) or 35
+							local lead = tonumber(Flags.sa_bow_lead) or 1
+							-- velocity (player walk vector; falls back to head part)
+							local vel = Vector3.new(0, 0, 0)
+							if tgt.model then
+								local okId, plr = pcall(function() return Players:GetPlayerFromCharacter(tgt.model) end)
+								if okId and plr then
+									local okV, v = pcall(sampleVelocity, plr)
+									if okV and v then vel = Vector3.new(v.X, 0, v.Z) end
 								end
-								-- the client's claim counter rides in a[4].id — claims
-								-- must quote THAT id; the seed (a[3]) is not one
+								if vel.Magnitude < 0.05 then
+									local root = tgt.model:FindFirstChild("HumanoidRootPart")
+									local rootVel = root and root.AssemblyLinearVelocity
+									if rootVel then vel = Vector3.new(rootVel.X, 0, rootVel.Z) end
+								end
+							end
+							local aimPoint = livePoint
+							local sDir, flightT = solveArc(origin, aimPoint, gunSpeed, gunGrav)
+							if not sDir then
+								sDir = (aimPoint - origin).Unit
+								flightT = dist / math.max(gunSpeed, 1)
+							end
+							flightT = flightT or (dist / math.max(gunSpeed, 1))
+							if lead > 0 and vel.Magnitude > 0.1 then
+								for _ = 1, 2 do
+									local want = livePoint + vel * (flightT * lead)
+									local nd, nf = solveArc(origin, want, gunSpeed, gunGrav)
+									if not nd then break end
+									nf = nf or (want - origin).Magnitude / math.max(gunSpeed, 1)
+									aimPoint, sDir, flightT = want, nd, nf
+								end
+							end
+							local claimId
+							if snapMode() then
 								local claim = a[4]
 								claimId = typeof(claim) == "table" and type(claim.id) == "number" and claim.id or nil
-								pendingId = claimId
 							else
-							aimPart = tgt.part
-							if (a[1] - tgt.point).Magnitude > 1e-3 then
-								aimPoint = tgt.point
-								pendingId = a[3]
-								claimId = a[3]
+								claimId = a[3] -- vault: quote the seed
+								if (origin - tgt.point).Magnitude <= 1e-3 then claimId = nil end -- vault's 1e-3 guard
 							end
-						end
-						if aimPoint then
-							a[2] = (aimPoint - a[1]).Unit
+							pendingId = claimId
+							a[2] = sDir
 							saRedirectAt = os.clock()
 							local ret = old(self, unpack(a))
-							local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-							local speed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1e4
-							local travel = (aimPoint - a[1]).Magnitude / math.max(speed, 1)
 							if claimId ~= nil then
-								-- a real bullet takes time to arrive; claiming on the same
-								-- frame is rejected past ~600m. Delay by travel time.
-								local claim, part, point = claimId, aimPart, aimPoint
-								task.delay(travel, function()
+								-- claim when the bullet actually arrives. Report the
+								-- head's LIVE position at claim time (a valid “this
+								-- part was hit” report), falling back to the solved
+								-- arrival point if the part is gone by then
+								local claim, part, solvedPoint = claimId, aimPart, aimPoint
+								queueClaim(flightT or ((solvedPoint - origin).Magnitude / math.max(gunSpeed, 1)), function()
 									firingOwn = true
 									pcall(function()
+										local point = (part and part.Parent and part:IsA("BasePart") and part.Position) or solvedPoint
 										HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
 									end)
 									firingOwn = false
 								end)
 							end
 							return ret
-						end
 						end
 
 					-- Bow packets are never direction-rewritten: BowClient builds
