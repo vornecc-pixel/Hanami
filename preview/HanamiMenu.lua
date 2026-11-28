@@ -9364,6 +9364,30 @@ end)()
 	local _saTarget = nil
 	local saRedirectAt = 0
 
+	-- claim scheduler: Heartbeat-drained queue, not task.delay — the menu's
+	-- claim callbacks never fired on this executor (silent claims), while
+	-- Heartbeat demonstrably ticks. One queue per SA module instance.
+	local pendingClaims = {}
+	local function queueClaim(delaySec, fn)
+		pendingClaims[#pendingClaims + 1] = { at = os.clock() + math.max(0, tonumber(delaySec) or 0), fn = fn }
+	end
+	local function drainClaims()
+		if #pendingClaims == 0 then return end
+		if not saActive then
+			if type(table.clear) == "function" then table.clear(pendingClaims) else pendingClaims = {} end
+			return
+		end
+		local now = os.clock()
+		for i = #pendingClaims, 1, -1 do
+			if now >= pendingClaims[i].at then
+				local fn = pendingClaims[i].fn
+				table.remove(pendingClaims, i)
+				pcall(fn)
+			end
+		end
+	end
+	trackConnection(RunService.Heartbeat:Connect(drainClaims))
+
 	local function refreshRemotes()
 		if remotesResolved then return true end
 		if not RS then return false end
@@ -9450,7 +9474,7 @@ end)()
 											end
 										end
 										local claimId, part, point, when = row.id, lock.part, aimPoint, math.max((flightT or 0.05), 0.02)
-										task.delay(when, function()
+										queueClaim(when, function()
 											pcall(function()
 												remote:FireServer(claimId, 1, part, point, workspace:GetServerTimeNow())
 											end)
@@ -10354,14 +10378,14 @@ pcall(installBowHeldView)
 							if claimId ~= nil then
 								-- a real bullet takes time to arrive; claiming on the same
 								-- frame is rejected past ~600m. Delay by travel time.
-								local claim, part, point = claimId, aimPart, aimPoint
-								task.delay(travel, function()
-									firingOwn = true
-									pcall(function()
-										HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
-									end)
-									firingOwn = false
+							local claim, part, point = claimId, aimPart, aimPoint
+							queueClaim(travel, function()
+								firingOwn = true
+								pcall(function()
+									HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
 								end)
+								firingOwn = false
+							end)
 							end
 							return ret
 						end

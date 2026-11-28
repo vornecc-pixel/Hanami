@@ -126,6 +126,8 @@ SA = {
 	skippedNoPart = 0,
 	manipRuns = 0,          -- frames the manipulation actually engaged
 	peeks = 0,              -- covered shots passed through for the peek
+	claimsScheduled = 0,    -- Hit claims queued on the Heartbeat drain
+	claimsFailed = 0,       -- unused (kept for panel compat)
 	lastFire = nil,         -- { dist, flight, claimId, mode, t, bone, name }
 	logBuf = {},
 }
@@ -555,6 +557,26 @@ local function serverTime()
 	return os.clock()
 end
 
+-- claim scheduler: a Heartbeat-drained queue instead of task.delay.
+-- The scan and HUD both run on Heartbeat and demonstrably tick in-game;
+-- task.delay callbacks never logged/fired at all (markers:0, Cobalt shows
+-- zero Hit packets outgoing), so the claim cannot depend on it.
+local pendingClaims = {}
+local function queueClaim(delaySec, fn)
+	pendingClaims[#pendingClaims + 1] = { at = os.clock() + math.max(0, tonumber(delaySec) or 0), fn = fn }
+	SA.claimsScheduled = (SA.claimsScheduled or 0) + 1
+end
+local function drainClaims()
+	local now = os.clock()
+	for i = #pendingClaims, 1, -1 do
+		if now >= pendingClaims[i].at then
+			local fn = pendingClaims[i].fn
+			table.remove(pendingClaims, i)
+			pcall(fn)
+		end
+	end
+end
+
 local function gravityFor(tool)
 	if SA.flatFire then return 0 end
 	if tool then
@@ -680,7 +702,7 @@ local function installHook()
 								delay = 0.15
 							end
 							local claim, part, point = claimId, aimPart, aimPoint
-							task.delay(delay, function()
+							local claimFn = function()
 								if not saActive then return end
 								firingOwn = true
 								local okHit, errHit = pcall(function()
@@ -692,7 +714,11 @@ local function installHook()
 								else
 									log("HIT   FAILED pcall: %s", tostring(errHit))
 								end
-							end)
+							end
+							if not scheduleClaim(delay, claimFn) then
+								log("HIT   timer unavailable — claiming inline (usually only lands at close range)")
+								claimFn()
+							end
 							return ret
 						end
 						-- no lock / no claim id / not ours: untouched packet
@@ -801,11 +827,12 @@ local function installFlightCapture()
 					if flightT and sAim then
 						local part, point = tgt.part, sAim
 						log("BOW   instant claim id=%s at %.2fs", tostring(id), flightT)
-						task.delay(flightT, function()
+						local bowClaimFn = function()
 							firingOwn = true
 							pcall(function() hitR:FireServer(id, 1, part, point, serverTime()) end)
 							firingOwn = false
-						end)
+						end
+						queueClaim(flightT, bowClaimFn)
 					end
 				end
 			end
@@ -895,7 +922,7 @@ local function hudTick()
 		string.format("range:%s  bow:%s  fov:%d  bone:%s  manip:%s  peek:%s", SA.rangeOverride and "ON " or "off",
 			SA.bow and "ON " or "off", tonumber(SA.fov) or 0, tostring(SA.bone), SA.manipulation and "ON " or "off", SA.peek and "ON" or "off"),
 			lockLine,
-		string.format("shots:%d  markers:%d  silent~:%d  suppressed:%d  manip:%d  peeks:%d", SA.shots, SA.markers, silent, SA.suppressed, SA.manipRuns, SA.peeks),
+		string.format("shots:%d  markers:%d  silent~:%d  supp:%d  manip:%d  peeks:%d  claims:%d/%d", SA.shots, SA.markers, silent, SA.suppressed, SA.manipRuns, SA.peeks, SA.claimsScheduled or 0, SA.claimsFailed or 0),
 		last,
 	}
 	for i = 1, 4 do
@@ -955,6 +982,7 @@ local conns = {}
 conns.scan = RunService.Heartbeat:Connect(function(dt)
 	scanAcc = scanAcc + (dt or 0.016)
 	hudAcc = hudAcc + (dt or 0.016)
+	if saActive then pcall(drainClaims) end
 	if scanAcc >= 0.1 then scanAcc = 0 if saActive then scan() end end
 	if hudAcc >= 0.25 then hudAcc = 0 hudTick() end
 	-- range override watcher
@@ -1016,6 +1044,7 @@ SA.unload = function()
 	saActive = false
 	SA.active = false
 	SA.enabled = false
+	if type(table.clear) == "function" then table.clear(pendingClaims) else pendingClaims = {} end
 	restoreRanges(nil)
 	pcall(function() RunService:UnbindFromRenderStep(MANIP_SNAP_BIND) end)
 	pcall(function() RunService:UnbindFromRenderStep(MANIP_RESTORE_BIND) end)
