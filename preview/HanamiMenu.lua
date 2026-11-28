@@ -42,6 +42,25 @@ local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 
+-- file-scope services + the overlay scaffold: the embedded HUD module below
+-- used to declare these (and the overlay frame) as its own locals, which left
+-- every module OUTSIDE it reading nil globals (silent aim never resolved its
+-- remotes, world-ESP/SA overlays parented to nothing, ZIndex was nil). The
+-- chunk is at Lua's 200-local ceiling, so these ride the global environment
+-- instead of the local budget.
+;(function()
+	local function svc(name)
+		local ok, s = pcall(function() return game:GetService(name) end)
+		return ok and s or nil
+	end
+	RS = svc("ReplicatedStorage")
+	StarterGui = svc("StarterGui")
+	RunServiceE = svc("RunService")
+	hudLayer0 = 0 -- overlays paint below the menu chrome (menu elements are z >= 1)
+	espLayer = nil -- assigned inside the embedded HUD module (the overlay holder)
+	C_STAFF = Color3.fromRGB(236, 74, 64)
+end)()
+
 -- ============ Zekton / SourceSansPro (Roblox core font families) ============
 local function zfont(weight)
 	return Font.new("rbxasset://fonts/families/Zekton.json", weight or Enum.FontWeight.Bold)
@@ -501,7 +520,9 @@ local DEFAULTS = {
 	fv_timecycle = "Default",
 	-- Misc / Exploits
 	speed_enabled = false,
-	speed_studs = 5,  -- extra studs on top of walk speed, capped 1–8
+	spd_value = 50,          -- OVX "Speed" (studs) — velocity magnitude, 1–150
+	spd_movemode = "MoveDirection",  -- or "Direct" (camera-relative WASD)
+	spd_custom = true,       -- OVX "Custom Properties" — friction swap
 	spider = false,
 	sp_mode = "Velocity",
 	sp_speed = 30,
@@ -1479,13 +1500,9 @@ HanamiFinder = {} -- global: the embedded module exports search/pin here (also r
 -- ScreenGui and all values live in Hanami.Flags (Combat/ESP/Most tabs).
 -- The module contains no aimbot logic; the crosshair helper only PICKS the
 -- player the target card inspects.
-local hudLayer0 = 0 -- overlays paint below the menu chrome (menu elements are z >= 1)
+-- hudLayer0 / espLayer / C_STAFF / RS / StarterGui / RunServiceE are file-scope (above)
 
-local StarterGui  do local ok, svc = pcall(function() return game:GetService("StarterGui") end);  if ok then StarterGui = svc end end
-local RS          do local ok, svc = pcall(function() return game:GetService("ReplicatedStorage") end); if ok then RS = svc end end
-local RunServiceE do local ok, svc = pcall(function() return game:GetService("RunService") end);   if ok then RunServiceE = svc end end
 
-local C_STAFF = Color3.fromRGB(236, 74, 64)
 local C_GOOD  = Color3.fromRGB(118, 198, 120)
 local C_WARN  = Color3.fromRGB(255, 172, 62)
 local C_BAD   = Color3.fromRGB(236, 74, 64)
@@ -2686,7 +2703,7 @@ for i = 1, 6 do
 end
 
 -- ─── esp layer ────────────────────────────────────────────────────────────
-local espLayer = new("Frame", {
+espLayer = new("Frame", {
 	Parent = screenGui,
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1, BorderSizePixel = 0,
@@ -2939,7 +2956,7 @@ local function placeLine(f, ax, ay, bx, by, col)
 	f.Visible = true
 	f.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
 	f.Size = UDim2.fromOffset(len, 1)
-	f.Rotation = math.deg(math.atan2(dy, dx))
+	f.Rotation = math.deg(math.atan(dy, dx))
 	f.BackgroundColor3 = col
 end
 local function skeletonLines(c)
@@ -3200,7 +3217,7 @@ local function renderESP()
 									end
 									a.arrow.Visible = true
 									a.arrow.Position = UDim2.fromOffset(ax, ay)
-									a.arrow.Rotation = math.deg(math.atan2(ady, adx)) - 90 -- DLL_ARROW points down at rest
+									a.arrow.Rotation = math.deg(math.atan(ady, adx)) - 90 -- DLL_ARROW points down at rest
 									a.arrow.ImageColor3 = col
 									a.dist.Visible = true
 									local off = arrowSize * 0.5 + 6
@@ -4772,8 +4789,10 @@ UI.TIPS = {
 	fv_fullbright = "State flag: want maximum lighting (no shadows/darkness). Apply from your code via Hanami.OnFlag.",
 	fv_nofog = "State flag: want fog disabled. Apply from your code via Hanami.OnFlag.",
 	fv_timecycle = "Lighting time-of-day profile label. Applied by your own code.",
-	speed_enabled = "Speed boost: adds extra studs on top of your walk speed (capped 1-8). Hold nothing — works on foot.",
-	speed_studs = "Extra walk speed added on top of your normal speed. Hard-capped at 1-8 studs.",
+	speed_enabled = "Speed override (OVX velocity method): sets your horizontal walk velocity. Works on foot; ignored while Climbing.",
+	spd_value = "Speed (studs): horizontal velocity magnitude applied while moving (OVX: MoveDirection or camera-relative Direct).",
+	spd_movemode = "Move Mode: MoveDirection = your character move direction; Direct = camera-relative WASD vector (OVX calculateMoveVector).",
+	spd_custom = "Custom Properties: swaps your character part friction (OVX frictionTable) so velocity-based speed actually moves you. Restores on disable.",
 	spider = "Spider: climb up obstacles by walking into them (Velocity default; Impulse / CFrame / Part modes).",
 	sp_mode = "Spider climb mode: Velocity (default), Impulse, CFrame or Part (invisible truss column).",
 	sp_speed = "Spider climb speed in studs per second.",
@@ -5949,8 +5968,10 @@ do
 	local colL, colR = twoColumns(page)
 
 	local s1 = makeSection(colL, "Movement")
-	makeToggle(s1, "Speed boost", "speed_enabled")
-	makeSlider(s1, "Extra studs (1–8)", "speed_studs", 1, 8, 1, " studs")
+	makeToggle(s1, "Speed", "speed_enabled")
+	makeDropdown(s1, "Move Mode", "spd_movemode", { "MoveDirection", "Direct" })
+	makeSlider(s1, "Speed", "spd_value", 1, 150, 1, " studs")
+	makeToggle(s1, "Custom Properties", "spd_custom")
 
 	local spiderSec = makeSection(colL, "Spider")
 	makeToggle(spiderSec, "Enabled", "spider")
@@ -9080,9 +9101,11 @@ end)()
 	-- target acquisition shared by both modes (live position is re-read at fire time)
 	local function pickBone(model, bone, crosshair, camera)
 		if bone == "Head" then
-			return model:FindFirstChild("Head")
+			local head = model:FindFirstChild("Head")
+			if head then return head end
 		elseif bone == "Torso / HRP" then
-			return model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso")
+			local torso = model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso")
+			if torso then return torso end
 		end
 		local best, bestD
 		for _, p in ipairs(model:GetChildren()) do
@@ -9098,6 +9121,31 @@ end)()
 	end
 
 	local NPC_FOLDERS = { "Sleepers", "Scientists", "Animals" }
+
+	-- named range dummies for testing: Dummy50 / Dummy100 / Dummy150. They are
+	-- not guaranteed to live in any specific folder, so discover them by name
+	-- (throttled deep scan; results cached for 3s).
+	local DUMMY_NAMES = { Dummy50 = true, Dummy100 = true, Dummy150 = true }
+	local dummyCache, dummyScanAt = {}, 0
+	local function dummyList()
+		local now = os.clock()
+		if dummyScanAt ~= 0 and now - dummyScanAt < 3 then return dummyCache end
+		dummyScanAt = now
+		dummyCache = {}
+		pcall(function()
+			local ws = workspace
+			if not (ws and ws.GetDescendants) then return end
+			for _, d in ipairs(ws:GetDescendants()) do
+				if d and DUMMY_NAMES[d.Name] then
+					local okKind = false
+					pcall(function() okKind = d:IsA("Model") or d:IsA("BasePart") end)
+					if okKind and d.Parent then dummyCache[#dummyCache + 1] = d end
+				end
+			end
+		end)
+		return dummyCache
+	end
+
 	local function getTarget()
 		local ws = workspace
 		if not ws then return nil end
@@ -9114,11 +9162,27 @@ end)()
 		local best, bestD = nil, fov
 		local function consider(model)
 			if not model then return end
+			-- named test dummies don't need a Humanoid to be valid aim targets;
+			-- OVX flags range dummies with a RangeDummy attribute too
+			local isDummy = (model.Name ~= nil and DUMMY_NAMES[model.Name] == true)
+			if not isDummy and model.GetAttribute then
+				local okA, rd = pcall(function() return model:GetAttribute("RangeDummy") end)
+				if okA and rd == true then isDummy = true end
+			end
 			local hum = model:FindFirstChildOfClass("Humanoid")
-			if not (hum and hum.Health and hum.Health > 0) then return end
+			if isDummy then
+				if hum and hum.Health ~= nil and hum.Health <= 0 then return end
+			elseif not (hum and hum.Health and hum.Health > 0) then
+				return
+			end
 			local hrp = model:FindFirstChild("HumanoidRootPart")
 			if maxd > 0 and lhrp and hrp and (hrp.Position - lhrp.Position).Magnitude > maxd then return end
 			local part = pickBone(model, bone, crosshair, camera)
+			if not part then
+				-- BasePart-only dummy: aim at the part itself
+				local okKind, isPart = pcall(function() return model:IsA("BasePart") end)
+				if okKind and isPart then part = model end
+			end
 			if not part then return end
 			local okSp, sp, on = pcall(function() return camera:WorldToViewportPoint(part.Position) end)
 			if okSp and on and sp.Z > 0 then
@@ -9142,6 +9206,8 @@ end)()
 				local gr = ws:FindFirstChild("GunRange")
 				local dum = gr and gr:FindFirstChild("Dummies")
 				if dum then for _, mdl in ipairs(dum:GetChildren()) do consider(mdl) end end
+				-- Dummy50 / Dummy100 / Dummy150 anywhere in the map
+				for _, d in ipairs(dummyList()) do consider(d) end
 			end)
 		end
 		return best
@@ -9166,7 +9232,7 @@ end)()
 		if len < 1 or len > 4000 then snapLineF.Visible = false return end
 		snapLineF.Size = UDim2.fromOffset(len, 1)
 		snapLineF.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
-		snapLineF.Rotation = math.deg(math.atan2(dy, dx))
+		snapLineF.Rotation = math.deg(math.atan(dy, dx))
 		snapLineF.BackgroundColor3 = col
 		snapLineF.Visible = true
 	end
@@ -9218,7 +9284,7 @@ end)()
 		if len < 1 or len > 4000 then f.Visible = false return end
 		f.Size = UDim2.fromOffset(len, 2)
 		f.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
-		f.Rotation = math.deg(math.atan2(dy, dx))
+		f.Rotation = math.deg(math.atan(dy, dx))
 		f.BackgroundColor3 = col
 		f.Visible = true
 	end
@@ -9484,41 +9550,53 @@ pcall(installBowHeldView)
 						local a = { ... }
 						local tgt = _saTarget
 						if tgt and typeof(a[1]) == "Vector3" then
-							-- read live position so a stale scan can't miss
-							local aimPart = tgt.part
-							local livePoint = (aimPart and aimPart.Parent and aimPart.Position) or tgt.point
-							local claimId
+							-- OVX (firearms block): guns are instant-hit; redirect the
+							-- direction, claim with the packet's claim id after flight.
+							-- vault: claim with the a[3] seed instead; skip when the
+							-- packet origin sits on the target point (vault's 1e-3 guard).
+							local aimPart, aimPoint, claimId
 							if snapMode() then
-								-- OVX: the client's claim counter rides in a[4].id —
-								-- claims must quote THAT id; the seed (a[3]) is not one
+								aimPart = tgt.part
+								if aimPart and aimPart.Parent then
+									aimPoint = aimPart.Position   -- live read: stale scan pos can't miss
+								else
+									aimPoint = tgt.point
+								end
+								-- the client's claim counter rides in a[4].id — claims
+								-- must quote THAT id; the seed (a[3]) is not one
 								local claim = a[4]
 								claimId = typeof(claim) == "table" and type(claim.id) == "number" and claim.id or nil
 								pendingId = claimId
 							else
-							-- vault: the seed is in a[3]; claims quote it directly
-							pendingId = a[3]
-							claimId = a[3]
+							aimPart = tgt.part
+							if (a[1] - tgt.point).Magnitude > 1e-3 then
+								aimPoint = tgt.point
+								pendingId = a[3]
+								claimId = a[3]
+							end
 						end
-						a[2] = (livePoint - a[1]).Unit
-						saRedirectAt = os.clock()
-						local ret = old(self, unpack(a))
-						local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-						local speed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1e4
-						local travel = (livePoint - a[1]).Magnitude / math.max(speed, 1)
-						if claimId ~= nil then
-							-- a real bullet takes time to arrive; claiming on the same
-							-- frame is rejected past ~600m. Delay by travel time.
-							local claim, part, point = claimId, aimPart, livePoint
-							task.delay(travel, function()
-								firingOwn = true
-								pcall(function()
-									HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
+						if aimPoint then
+							a[2] = (aimPoint - a[1]).Unit
+							saRedirectAt = os.clock()
+							local ret = old(self, unpack(a))
+							local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+							local speed = (tool and tonumber(tool:GetAttribute("BulletSpeed"))) or 1e4
+							local travel = (aimPoint - a[1]).Magnitude / math.max(speed, 1)
+							if claimId ~= nil then
+								-- a real bullet takes time to arrive; claiming on the same
+								-- frame is rejected past ~600m. Delay by travel time.
+								local claim, part, point = claimId, aimPart, aimPoint
+								task.delay(travel, function()
+									firingOwn = true
+									pcall(function()
+										HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
+									end)
+									firingOwn = false
 								end)
-								firingOwn = false
-							end)
+							end
+							return ret
 						end
-						return ret
-					end
+						end
 
 					-- Bow packets are never direction-rewritten: BowClient builds
 					-- packet + local arrow sim from shared.HeldViewCFrame (bent in
@@ -10236,6 +10314,18 @@ end)()
 		end
 	end)
 
+	-- on UI load: chime once with the Neverlose sound
+	task.defer(function()
+		for _ = 1, 120 do
+			if hitsound.loaded then break end
+			task.wait(0.25)
+		end
+		local asset = hitsound.assets["Neverlose"]
+		if asset then
+			soundPlayer(asset, 1, 1)
+		end
+	end)
+
 	-- kill watch: rebinds Humanoid.Died onto whatever the silent aim is locked
 	-- on; a death inside the armed window = the shot killed it
 	local killWatchModel, killWatchConn = nil, nil
@@ -10257,9 +10347,10 @@ end)()
 end)()
 
 -- ============================ MOVEMENT: SPEED / SPIDER / FREECAM ============================
--- Speed = extra studs on top of the Humanoid's own walk speed (hard-capped
--- 1–8), nothing else. Spider = the four vape/OVX climb modes. Freecam =
--- Classic (camera-controller hook) or Roblox (native FreeCamera module).
+-- Speed / Spider / Freecam ported from the OVX source (vape 1:1).
+-- Speed = velocity method with MoveDirection/Direct + Custom Properties friction.
+-- Spider = Velocity / Impulse / CFrame / Part climb modes.
+-- Freecam = Classic (camera-controller hook) or Roblox (native FreeCamera module).
 ;(function()
 	local lp = LocalPlayer
 
@@ -10281,29 +10372,108 @@ end)()
 		pcall(function() root.AssemblyLinearVelocity = v end)
 	end
 
-	-- ——— SPEED (extra studs only) ———
+	-- ——— SPEED (OVX / vape 1:1: Velocity + MoveDirection/Direct + Custom Properties) ———
+	local v3new = Vector3.new
 	local speedConn = nil
+	local w, s, a, d = 0, 0, 0, 0
+	trackConnection(UserInputService.InputBegan:Connect(function(input)
+		if not UserInputService:GetFocusedTextBox() then
+			local k = input.KeyCode
+			if k == Enum.KeyCode.W then w = -1
+			elseif k == Enum.KeyCode.S then s = 1
+			elseif k == Enum.KeyCode.A then a = -1
+			elseif k == Enum.KeyCode.D then d = 1 end
+		end
+	end))
+	trackConnection(UserInputService.InputEnded:Connect(function(input)
+		local k = input.KeyCode
+		if k == Enum.KeyCode.W then w = 0
+		elseif k == Enum.KeyCode.S then s = 0
+		elseif k == Enum.KeyCode.A then a = 0
+		elseif k == Enum.KeyCode.D then d = 0 end
+	end))
+
+
+	-- OVX/vape calculateMoveVector (1:1): WASD vector -> world-space direction
+	-- relative to the camera yaw
+	local function calculateMoveVector(vec)
+		local c, s
+		local camera = workspace and workspace.CurrentCamera
+		if not camera then return Vector3.zero end
+		local _, _, _, R00, R01, R02, _, _, R12, _, _, R22 = camera.CFrame:GetComponents()
+		if R12 < 1 and R12 > -1 then
+			c = R22
+			s = R02
+		else
+			c = R00
+			s = -R01 * (R12 >= 0 and 1 or -1)
+		end
+		vec = Vector3.new((c * vec.X + s * vec.Z), 0, (c * vec.Z - s * vec.X)) / math.sqrt(c * c + s * s)
+		return vec.Unit == vec.Unit and vec.Unit or Vector3.zero
+	end
+
+	-- OVX/vape frictionTable / updateVelocity (Custom Properties) (1:1):
+	-- swaps character part physical properties so the velocity method moves you
+	local frictionTable, oldfrict = {}, {}
+	local function getTableSize(t)
+		local n = 0
+		for _ in pairs(t) do n = n + 1 end
+		return n
+	end
+	local function updateVelocity()
+		local char = lp.Character
+		if getTableSize(frictionTable) > 0 then
+			if char then
+				for _, part in ipairs(char:GetChildren()) do
+					if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" and not oldfrict[part] then
+						oldfrict[part] = part.CustomPhysicalProperties or "none"
+						pcall(function() part.CustomPhysicalProperties = PhysicalProperties.new(0.0001, 0.2, 0.5, 1, 1) end)
+					end
+				end
+			end
+		else
+			for part, data in pairs(oldfrict) do
+				pcall(function() part.CustomPhysicalProperties = data ~= "none" and data or nil end)
+			end
+			for k in pairs(oldfrict) do oldfrict[k] = nil end
+		end
+	end
+
+	-- OVX/vape speedVelocity, Velocity method (1:1): horizontal velocity = move
+	-- direction * value, vertical velocity preserved
+	local function speedVelocity(value, moveDirection)
+		local char, hum, root = charInfo()
+		if not root then return end
+		setVel(root, (moveDirection * value) + v3new(0, velOf(root).Y, 0))
+	end
+
 	local function speedStop()
-		if speedConn then pcall(function() speedConn:Disconnect() end) speedConn = nil end
+		if speedConn then pcall(function() speedConn:Disconnect() end); speedConn = nil end
+		frictionTable.Speed = nil
+		pcall(updateVelocity)
 	end
 	local function speedStart()
-		speedStop()
+		if speedConn then pcall(function() speedConn:Disconnect() end); speedConn = nil end
+		frictionTable.Speed = (Flags.spd_custom and true) or nil
+		pcall(updateVelocity)
+		w = UserInputService:IsKeyDown(Enum.KeyCode.W) and -1 or 0
+		s = UserInputService:IsKeyDown(Enum.KeyCode.S) and 1 or 0
+		a = UserInputService:IsKeyDown(Enum.KeyCode.A) and -1 or 0
+		d = UserInputService:IsKeyDown(Enum.KeyCode.D) and 1 or 0
 		if not (RunServiceE and RunServiceE.PreSimulation) then return end
 		speedConn = RunServiceE.PreSimulation:Connect(function()
-			local char, hum, root = charInfo()
-			if not char then return end
-			local okState, state = pcall(function() return hum:GetState() end)
-			if okState and state == Enum.HumanoidStateType.Climbing then return end
-			local dir = hum.MoveDirection
-			if not dir or dir.Magnitude < 0.05 then return end
-			local extra = math.clamp(tonumber(Flags.speed_studs) or 0, 1, 8)
-			local ws = tonumber(hum.WalkSpeed) or 16
-			local flat = Vector3.new(dir.Unit.X, 0, dir.Unit.Z) * (ws + extra)
-			setVel(root, Vector3.new(flat.X, velOf(root).Y, flat.Z))
+			pcall(function()
+				local char, hum, root = charInfo()
+				if not char then return end
+				local okState, state = pcall(function() return hum:GetState() end)
+				if okState and state == Enum.HumanoidStateType.Climbing then return end
+				local movevec = Flags.spd_movemode == "Direct" and calculateMoveVector(v3new(a + d, 0, w + s)) or hum.MoveDirection
+				speedVelocity(tonumber(Flags.spd_value) or 50, movevec)
+			end)
 		end)
 	end
 
-	-- ——— SPIDER ———
+	-- ——— SPIDER (OVX / vape 1:1: Velocity / Impulse / CFrame / Part) ———
 	local active = false
 	local truss = nil
 	local spiderConn = nil
@@ -10314,30 +10484,49 @@ end)()
 			pcall(function() rayCheck.RespectCanCollide = true end)
 		end
 	end)
+	local function spiderTruss(val)
+		if truss then
+			pcall(function() truss:Destroy() end)
+			truss = nil
+		end
+		if tostring(val) == "Part" then
+			pcall(function()
+				truss = Instance.new("TrussPart")
+				truss.Size = Vector3.new(2, 2, 2)
+				truss.Transparency = 1
+				truss.Anchored = true
+				truss.Parent = Flags.spider and workspace.CurrentCamera or nil
+			end)
+		end
+	end
 	local function spiderStop()
-		if spiderConn then pcall(function() spiderConn:Disconnect() end) spiderConn = nil end
-		if truss then pcall(function() truss:Destroy() end) truss = nil end
+		if spiderConn then pcall(function() spiderConn:Disconnect() end); spiderConn = nil end
+		if truss then pcall(function() truss.Parent = nil end) end
 		active = false
 	end
 	local function spiderStart()
 		spiderStop()
+		if tostring(Flags.sp_mode or "Velocity") == "Part" and not truss then
+			spiderTruss("Part")
+		end
+		if truss then pcall(function() truss.Parent = workspace.CurrentCamera end) end
 		if not (RunServiceE and RunServiceE.PreSimulation) then return end
 		spiderConn = RunServiceE.PreSimulation:Connect(function(dt)
 			local char, hum, root = charInfo()
 			if not char then return end
 			if not rayCheck then return end
-			local cam = workspace and workspace.CurrentCamera
+			local camera = workspace.CurrentCamera
 			local hip = 2
 			pcall(function() hip = math.max(hum.HipHeight or 2, 2) end)
 			local mode = tostring(Flags.sp_mode or "Velocity")
 			pcall(function()
-				rayCheck.FilterDescendantsInstances = { cam, char, truss }
+				rayCheck.FilterDescendantsInstances = { camera, char, truss }
 				rayCheck.CollisionGroup = root.CollisionGroup
 			end)
 			if mode ~= "Part" then
 				local vec = hum.MoveDirection * 2.5
 				local ray = nil
-				if vec.Magnitude > 0.05 then
+				if vec.Magnitude > 0.001 then
 					pcall(function()
 						ray = workspace:Raycast(root.Position - Vector3.new(0, hip - 0.5, 0), vec, rayCheck)
 					end)
@@ -10355,7 +10544,7 @@ end)()
 					setVel(root, Vector3.new(lv.X, 0, lv.Z))
 					local value = tonumber(Flags.sp_speed) or 30
 					if mode == "CFrame" then
-						root.CFrame = root.CFrame + Vector3.new(0, value * (dt or 0.016), 0)
+						pcall(function() root.CFrame = root.CFrame + Vector3.new(0, value * (dt or 0.016), 0) end)
 					elseif mode == "Impulse" then
 						pcall(function() root:ApplyImpulse(Vector3.new(0, value, 0) * root.AssemblyMass) end)
 					else
@@ -10364,24 +10553,14 @@ end)()
 					end
 				end
 			else
-				-- Part mode: an invisible truss under the cursor
-				if not (truss and truss.Parent) then
-					if truss then pcall(function() truss:Destroy() end) truss = nil end
-					pcall(function()
-						truss = Instance.new("TrussPart")
-						truss.Size = Vector3.new(2, 2, 2)
-						truss.Transparency = 1
-						truss.Anchored = true
-						truss.Parent = cam or char
-					end)
-				end
-				local ray = nil
-				pcall(function()
-					ray = workspace:Raycast(root.Position - Vector3.new(0, hip - 0.5, 0), root.CFrame.LookVector * 2, rayCheck)
-				end)
+				if not truss then spiderTruss("Part") end
 				if truss then
+					local ray = nil
 					pcall(function()
-						truss.Position = ray and (ray.Position - ray.Normal * 0.9) or Vector3.new(0, -9999, 0)
+						ray = workspace:Raycast(root.Position - Vector3.new(0, hip - 0.5, 0), root.CFrame.LookVector * 2, rayCheck)
+					end)
+					pcall(function()
+						truss.Position = ray and (ray.Position - ray.Normal * 0.9) or Vector3.new(0, 0, 0)
 					end)
 				end
 			end
@@ -10490,14 +10669,19 @@ end)()
 
 	-- wiring: menu toggles drive connect/disconnect; applied again at boot for autoloaded configs
 	Hanami.OnFlag("speed_enabled", function(v) if v then speedStart() else speedStop() end end)
+	Hanami.OnFlag("spd_movemode", function() if Flags.speed_enabled then speedStop(); speedStart() end end)
+	Hanami.OnFlag("spd_custom", function() if Flags.speed_enabled then speedStop(); speedStart() end end)
 	Hanami.OnFlag("spider", function(v) if v then spiderStart() else spiderStop() end end)
+	Hanami.OnFlag("sp_mode", function(v) spiderTruss(v); if Flags.spider then spiderStop(); spiderStart() end end)
 	Hanami.OnFlag("freecam", function(v) if v then freecamStart() else freecamStop() end end)
+	Hanami.OnFlag("fc_mode", function() if Flags.freecam then freecamStop(); freecamStart() end end)
 	if Flags.speed_enabled then speedStart() end
 	if Flags.spider then spiderStart() end
 	if Flags.freecam then freecamStart() end
 
 	trackConnection({ Disconnect = function()
 		speedStop(); spiderStop(); freecamStop()
+		if truss then pcall(function() truss:Destroy() end) truss = nil end
 	end })
 end)()
 
