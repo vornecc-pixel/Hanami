@@ -1,0 +1,2214 @@
+--[[
+	Hanami UI — gamesense-style Lua (Luau) menu.
+
+	Menu SHELL only. This file renders the interface and keeps UI state
+	(flags, keybind, configs). It contains NO game/cheat logic of any kind:
+	every switch flips a value in Hanami.Flags and fires handlers you attach
+	yourself with Hanami.OnFlag(name, fn). Names like "No recoil" or
+	"Silent aim" are labels only — nothing here touches the game.
+
+	What's included:
+	  * 6 tabs: Combat, ESP, World Visuals, Misc/Exploits, Settings, Players
+	  * Rebindable menu toggle key (default Insert), Backspace clears, Escape cancels rebind
+	  * Drag by the top strip only
+	  * Config system: create / update / load / refresh list
+	      - stored as JSON in a "Hanami" folder via executor file API when present
+	        (writefile/readfile/listfiles/makefolder), falls back to memory
+	  * Players roster (refreshes from Players:GetPlayers())
+	  * Notifications
+
+	Visual recreation of a classic cheat-menu aesthetic, reimplemented here.
+	Window chrome, dot-grid pattern, lime theme and tab icons are the asset
+	ids referenced by the original library; no original code is reproduced.
+
+	Usage:
+	  loadstring(readfile("HanamiMenu.lua"))()   -- executor
+	  or drop into a LocalScript (Studio / your own place)
+
+	Attach your own behavior:
+	  local Hanami = ...  -- value returned by this chunk
+	  Hanami.OnFlag("sa_fov", function(v) print("fov", v) end)
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ============ Zekton / SourceSansPro (Roblox core font families) ============
+local function zfont(weight)
+	return Font.new("rbxasset://fonts/families/Zekton.json", weight or Enum.FontWeight.Bold)
+end
+local function pfont(weight)
+	return Font.new("rbxasset://fonts/families/SourceSansPro.json", weight or Enum.FontWeight.Regular)
+end
+
+-- ============ theme (matched to the reference UI) ============
+local ACCENT = Color3.fromRGB(153, 196, 39)        -- theme green
+local ACCENT_DARK = Color3.fromRGB(124, 158, 32)   -- gradient bottom
+local ACCENT_SOFT = Color3.fromRGB(120, 160, 30)
+local BG = Color3.fromRGB(20, 20, 20)              -- window body
+local CHROME = Color3.fromRGB(40, 40, 40)          -- outer chrome
+local CHROME_HI = Color3.fromRGB(60, 60, 60)       -- chrome highlight line
+local OUTLINE = Color3.fromRGB(12, 12, 12)         -- section/rows outline
+local INLINE = Color3.fromRGB(40, 40, 40)          -- section inner
+local BODY = Color3.fromRGB(23, 23, 23)            -- section body
+local TRACK = Color3.fromRGB(81, 81, 81)           -- slider track top
+local TRACK_DARK = Color3.fromRGB(68, 68, 68)      -- slider track bottom
+local BTN_TOP = Color3.fromRGB(84, 84, 84)         -- button/checkbox gradient top
+local BTN_BOTTOM = Color3.fromRGB(74, 74, 74)      -- gradient bottom
+local TEXT = Color3.fromRGB(205, 205, 205)
+local TEXT_DIM = Color3.fromRGB(140, 140, 140)
+local TEXT_FAINT = Color3.fromRGB(109, 109, 109)
+local ICON_OFF = Color3.fromRGB(109, 109, 109)
+local ICON_HOVER = Color3.fromRGB(168, 168, 168)
+local ICON_ON = Color3.fromRGB(153, 196, 39)
+local RISKY = Color3.fromRGB(165, 165, 120)        -- khaki for risky flags
+local SCROLLBAR = Color3.fromRGB(65, 65, 65)
+
+local PATTERN = "rbxassetid://8547666218"          -- dot grid tile (8x8)
+local DLL_THUMB = "rbxassetid://158362264"         -- scrollbar thumb source
+local DLL_ARROW = "rbxassetid://15540867448"       -- dropdown caret (5x4)
+
+-- tab icons (asset ids referenced by the original library)
+local ICON_COMBAT = "rbxassetid://18248771514"
+local ICON_ESP = "rbxassetid://15453344494"
+local ICON_WORLD = "rbxassetid://15453335745"
+local ICON_MISC = "rbxassetid://18240049800"
+local ICON_SETTINGS = "rbxassetid://15453349637"
+local ICON_PLAYERS = "rbxassetid://15453359751"
+
+-- weapon dropdown icons (from the source's ImageDropdown)
+local WEAPON_ICONS = {
+	["Global"] = "rbxassetid://18657040454",
+	["Double Barrel SG"] = "rbxassetid://18205706952",
+	["Revolver"] = "rbxassetid://18205704829",
+	["LMG"] = "rbxassetid://18205822505",
+}
+local WEAPON_ORDER = { "Global", "Double Barrel SG", "Revolver", "LMG" }
+
+-- ============ helpers ============
+local themed = {}
+local fontWatch = {}
+local function reg(obj, role, grad)
+	themed[#themed + 1] = { obj = obj, role = role, grad = grad }
+	return obj
+end
+
+local FONT_FAMILIES = {
+	SourceSansPro = "rbxasset://fonts/families/SourceSansPro.json",
+	Gotham = "rbxasset://fonts/families/Gotham.json",
+	RobotoMono = "rbxasset://fonts/families/RobotoMono.json",
+}
+
+local THEMES = {
+	Gamesense = { Accent = Color3.fromRGB(153, 196, 39), Dark = Color3.fromRGB(124, 158, 32), Soft = Color3.fromRGB(120, 160, 30), Hex = "99c427" },
+	Crimson = { Accent = Color3.fromRGB(217, 69, 69), Dark = Color3.fromRGB(158, 38, 38), Soft = Color3.fromRGB(176, 52, 52), Hex = "d94545" },
+	Azure = { Accent = Color3.fromRGB(74, 163, 255), Dark = Color3.fromRGB(42, 110, 196), Soft = Color3.fromRGB(52, 128, 220), Hex = "4aa3ff" },
+	Amethyst = { Accent = Color3.fromRGB(176, 106, 255), Dark = Color3.fromRGB(122, 63, 204), Soft = Color3.fromRGB(134, 76, 224), Hex = "b06aff" },
+	Gold = { Accent = Color3.fromRGB(235, 183, 54), Dark = Color3.fromRGB(178, 124, 24), Soft = Color3.fromRGB(198, 138, 34), Hex = "ebb736" },
+	Mono = { Accent = Color3.fromRGB(205, 205, 205), Dark = Color3.fromRGB(140, 140, 140), Soft = Color3.fromRGB(160, 160, 160), Hex = "cdcdcd" },
+}
+
+local function new(className, props, children)
+	local obj = Instance.new(className)
+	if props then
+		for key, value in pairs(props) do
+			if key == "FontFace" and typeof(value) == "Font" then
+				fontWatch[#fontWatch + 1] = { obj = obj, weight = value.Weight }
+			end
+			obj[key] = value
+		end
+	end
+	if children then
+		for _, child in ipairs(children) do
+			child.Parent = obj
+		end
+	end
+	return obj
+end
+
+local function clamp(v, lo, hi)
+	return math.max(lo, math.min(hi, v))
+end
+
+local function gradientV(instance, topColor, bottomColor)
+	instance.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	return new("UIGradient", {
+		Parent = instance,
+		Rotation = 90,
+		Color = ColorSequence.new(topColor, bottomColor),
+	})
+end
+
+local function addPattern(parent)
+	new("ImageLabel", {
+		Name = "Pattern",
+		Parent = parent,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Image = PATTERN,
+		ImageColor3 = Color3.fromRGB(12, 12, 12),
+		ScaleType = Enum.ScaleType.Tile,
+		TileSize = UDim2.fromOffset(8, 8),
+		BorderSizePixel = 0,
+		ZIndex = 0,
+	})
+end
+
+-- ============ flags ============
+local DEFAULTS = {
+	-- Combat
+	weapon = "Global",
+	wm_norecoil = false,
+	wm_nospread = false,
+	sa_enabled = false,
+	sa_fov = 90,
+	sa_smooth = 0,
+	-- ESP
+	esp_boxes = false,
+	esp_box_type = "Corner",
+	esp_healthbar = false,
+	esp_names = false,
+	esp_distance = false,
+	esp_tracers = false,
+	esp_chams = false,
+	-- World Visuals
+	fv_fullbright = false,
+	fv_nofog = false,
+	fv_timecycle = "Default",
+	-- Misc / Exploits
+	speed_enabled = false,
+	speed_studs = 5,  -- capped 1–10 extra studs
+	spider = false,
+	freecam = false,
+	-- Settings
+	notifications = true,
+	menu_scale = 1,
+	ui_width = 580,
+	ui_height = 640,
+	watermark = true,
+	theme = "Gamesense",
+	font = "SourceSansPro",
+}
+
+local Flags = {}
+for k, v in pairs(DEFAULTS) do
+	Flags[k] = v
+end
+
+local flagHandlers = {}
+local syncs = {} -- visual refreshes after config load
+
+local Hanami = {}
+Hanami.Flags = Flags
+
+function Hanami.OnFlag(name, fn)
+	if type(name) ~= "string" or type(fn) ~= "function" then
+		return
+	end
+	flagHandlers[name] = flagHandlers[name] or {}
+	table.insert(flagHandlers[name], fn)
+end
+
+local function fireFlag(name, value)
+	local handlers = flagHandlers[name]
+	if not handlers then
+		return
+	end
+	for _, fn in ipairs(handlers) do
+		local ok, err = pcall(fn, value, Flags)
+		if not ok then
+			warn("[Hanami] handler for '" .. name .. "' error: " .. tostring(err))
+		end
+	end
+end
+
+local function setFlag(name, value, silent)
+	Flags[name] = value
+	for _, sync in ipairs(syncs) do
+		pcall(sync)
+	end
+	if not silent then
+		fireFlag(name, value)
+	end
+end
+
+-- ============ configs ============
+local FOLDER = "Hanami"
+local hasFiles = type(writefile) == "function"
+		and type(readfile) == "function"
+		and type(listfiles) == "function"
+
+local memoryConfigs = {}
+
+if hasFiles and type(makefolder) == "function" then
+	pcall(function()
+		if type(isfolder) == "function" and not isfolder(FOLDER) then
+			makefolder(FOLDER)
+		end
+	end)
+end
+
+local function configPath(name)
+	return FOLDER .. "/" .. name .. ".json"
+end
+
+local function serializeConfig()
+	local ok, payload = pcall(HttpService.JSONEncode, HttpService, Flags)
+	return ok and payload or "{}"
+end
+
+local function saveConfig(name)
+	local payload = serializeConfig()
+	local fileOk = false
+	if hasFiles then
+		fileOk = pcall(function()
+			writefile(configPath(name), payload)
+		end)
+	end
+	if not fileOk then
+		memoryConfigs[name] = payload
+	end
+	return true
+end
+
+local function loadConfig(name)
+	local raw
+	if hasFiles then
+		local ok, data = pcall(readfile, configPath(name))
+		if ok then
+			raw = data
+		end
+	end
+	raw = raw or memoryConfigs[name]
+	if not raw then
+		return false, "config not found"
+	end
+	local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not ok or type(data) ~= "table" then
+		return false, "corrupt config"
+	end
+	for k, v in pairs(DEFAULTS) do
+		Flags[k] = data[k] ~= nil and data[k] or v
+	end
+	for _, sync in ipairs(syncs) do
+		pcall(sync)
+	end
+	return true
+end
+
+local function listConfigs()
+	local names = {}
+	local seen = {}
+	if hasFiles then
+		local ok, files = pcall(listfiles, FOLDER)
+		if ok and type(files) == "table" then
+			for _, path in ipairs(files) do
+				local base = tostring(path):match("([^/\\]+)%.json$")
+				if base then
+					names[#names + 1] = base
+					seen[base] = true
+				end
+			end
+		end
+	end
+	for name in pairs(memoryConfigs) do
+		if not seen[name] then
+			names[#names + 1] = name
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+local function deleteConfig(name)
+	memoryConfigs[name] = nil
+	if hasFiles and type(delfile) == "function" then
+		pcall(delfile, configPath(name))
+	end
+end
+Hanami.DeleteConfig = deleteConfig
+
+-- ============ gui parent ============
+local guiParent
+do
+	if type(gethui) == "function" then
+		local ok, res = pcall(gethui)
+		if ok and res then
+			guiParent = res
+		end
+	end
+	if not guiParent then
+		local ok, core = pcall(function()
+			return game:GetService("CoreGui")
+		end)
+		guiParent = (ok and core) or LocalPlayer:WaitForChild("PlayerGui")
+	end
+end
+
+local existing = guiParent:FindFirstChild("HanamiMenu")
+if existing then
+	existing:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "HanamiMenu"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = guiParent
+
+-- ============ window chrome ============
+-- outer chrome 40 -> inner inline 60 -> body 20 with the dot-grid pattern,
+-- mirroring the reference layout (outline / inline / pattern holder).
+local outline = new("Frame", {
+	Name = "Outline",
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.48, 0),
+	Size = UDim2.fromOffset(580, 640),
+	BackgroundColor3 = CHROME,
+	BorderSizePixel = 0,
+})
+do
+	local corner = new("UICorner")
+	corner.CornerRadius = UDim.new(0, 5)
+	corner.Parent = outline
+	local stroke = new("UIStroke")
+	stroke.Color = Color3.fromRGB(0, 0, 0)
+	stroke.Thickness = 1
+	stroke.Parent = outline
+end
+
+local inline = new("Frame", {
+	Name = "Inline",
+	Parent = outline,
+	Position = UDim2.fromOffset(2, 2),
+	Size = UDim2.new(1, -4, 1, -4),
+	BackgroundColor3 = CHROME_HI,
+	BorderSizePixel = 0,
+})
+local patternHolder = new("Frame", {
+	Name = "PatternHolder",
+	Parent = inline,
+	Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = BG,
+	BorderSizePixel = 0,
+	ClipsDescendants = true,
+})
+do
+	local corner = new("UICorner")
+	corner.CornerRadius = UDim.new(0, 4)
+	corner.Parent = inline
+	local corner2 = new("UICorner")
+	corner2.CornerRadius = UDim.new(0, 3)
+	corner2.Parent = patternHolder
+end
+addPattern(patternHolder)
+
+-- lime gradient strip along the top edge
+local topStrip = new("Frame", {
+	Name = "TopBarGradient",
+	Parent = patternHolder,
+	Position = UDim2.fromOffset(0, 0),
+	Size = UDim2.new(1, 0, 0, 4),
+	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+	BorderSizePixel = 0,
+	ZIndex = 2,
+})
+local topStripGradient = new("UIGradient", {
+	Parent = topStrip,
+	Rotation = 0,
+	Color = ColorSequence.new(ACCENT),
+	Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.25, 0),
+		NumberSequenceKeypoint.new(0.75, 0),
+		NumberSequenceKeypoint.new(1, 1),
+	}),
+})
+reg(topStrip, "strip", topStripGradient)
+
+local uiScale = new("UIScale", { Parent = outline, Scale = Flags.menu_scale })
+local uiScaleAnim = new("UIScale", { Parent = outline, Scale = 1 })
+
+-- sidebar (near-black rail)
+local SIDEBAR_W = 76
+local sidebar = new("Frame", {
+	Name = "Sidebar",
+	Parent = patternHolder,
+	Position = UDim2.fromOffset(1, 5),
+	Size = UDim2.new(0, SIDEBAR_W, 1, -6),
+	BackgroundColor3 = Color3.fromRGB(12, 12, 12),
+	BorderSizePixel = 0,
+	ClipsDescendants = true,
+	ZIndex = 2,
+})
+
+-- caption strip: drag zone with the active tab name + wordmark
+local caption = new("Frame", {
+	Name = "Caption",
+	Parent = patternHolder,
+	Position = UDim2.fromOffset(SIDEBAR_W + 1, 5),
+	Size = UDim2.new(1, -SIDEBAR_W - 2, 0, 34),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 2,
+})
+caption.Active = true
+local chevron = new("TextLabel", {
+	Parent = caption,
+	Position = UDim2.fromOffset(16, 0),
+	Size = UDim2.fromOffset(14, 34),
+	BackgroundTransparency = 1,
+	Text = "›",
+	TextColor3 = ACCENT,
+	FontFace = zfont(Enum.FontWeight.Bold),
+	TextSize = 16,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+reg(chevron, "text")
+local pageTitle = new("TextLabel", {
+	Name = "PageTitle",
+	Parent = caption,
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, -20, 0, 0),
+	Size = UDim2.fromOffset(200, 34),
+	BackgroundTransparency = 1,
+	Text = "COMBAT",
+	TextColor3 = Color3.fromRGB(217, 217, 217),
+	FontFace = zfont(Enum.FontWeight.Bold),
+	TextSize = 15,
+	TextXAlignment = Enum.TextXAlignment.Center,
+})
+new("TextLabel", {
+	Parent = caption,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -16, 0, 0),
+	Size = UDim2.fromOffset(110, 34),
+	BackgroundTransparency = 1,
+	Text = "G A M E S E N S E",
+	TextColor3 = Color3.fromRGB(138, 138, 138),
+	FontFace = zfont(Enum.FontWeight.Bold),
+	TextSize = 9,
+	TextXAlignment = Enum.TextXAlignment.Right,
+})
+
+-- content host under the caption
+local content = new("Frame", {
+	Name = "Content",
+	Parent = patternHolder,
+	Position = UDim2.fromOffset(SIDEBAR_W + 1, 39),
+	Size = UDim2.new(1, -SIDEBAR_W - 2, 1, -44),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 2,
+})
+
+-- footer hint (menu key indicator)
+local footer = new("Frame", {
+	Name = "Footer",
+	Parent = patternHolder,
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, SIDEBAR_W + 1, 1, -1),
+	Size = UDim2.new(1, -SIDEBAR_W - 2, 0, 17),
+	BackgroundColor3 = Color3.fromRGB(16, 16, 16),
+	BorderSizePixel = 0,
+	ZIndex = 2,
+})
+local footerKey = new("TextLabel", {
+	Parent = footer,
+	Position = UDim2.fromOffset(12, 0),
+	Size = UDim2.new(1, -24, 1, 0),
+	BackgroundTransparency = 1,
+	Text = "Insert — toggle menu",
+	TextColor3 = TEXT_FAINT,
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 11,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+
+-- ============ notifications ============
+local notifyHolder = new("Frame", {
+	Name = "Notifications",
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 16, 1, -16),
+	Size = UDim2.fromOffset(340, 600),
+	BackgroundTransparency = 1,
+	ZIndex = 30,
+})
+new("UIListLayout", {
+	Parent = notifyHolder,
+	FillDirection = Enum.FillDirection.Vertical,
+	VerticalAlignment = Enum.VerticalAlignment.Bottom,
+	HorizontalAlignment = Enum.HorizontalAlignment.Left,
+	Padding = UDim.new(0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+})
+
+local function tween(obj, props, time, style)
+	pcall(function()
+		TweenService:Create(obj, TweenInfo.new(time or 0.16, style or Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), props):Play()
+	end)
+end
+
+local notifyOrder = 0
+function Hanami.Notify(title, text, duration)
+	if not Flags.notifications then
+		return
+	end
+	notifyOrder = notifyOrder + 1
+	local note = new("Frame", {
+		Parent = notifyHolder,
+		Size = UDim2.fromOffset(300, 46),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+		LayoutOrder = notifyOrder,
+		BackgroundTransparency = 1,
+		ZIndex = 31,
+	})
+	new("Frame", { -- 1px inner edge
+		Parent = note,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BackgroundColor3 = Color3.fromRGB(22, 22, 22),
+		BorderSizePixel = 0,
+		ZIndex = 31,
+	})
+	local noteBar = new("Frame", { -- accent bar
+		Parent = note,
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(0, 3, 1, 0),
+		BackgroundColor3 = ACCENT,
+		BorderSizePixel = 0,
+		ZIndex = 32,
+	})
+	reg(noteBar, "accent")
+	local noteTitle = new("TextLabel", {
+		Parent = note,
+		Position = UDim2.fromOffset(10, 5),
+		Size = UDim2.new(1, -18, 0, 14),
+		BackgroundTransparency = 1,
+		Text = string.upper(title or "HANAMI"),
+		TextColor3 = ACCENT,
+		FontFace = zfont(Enum.FontWeight.Bold),
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 32,
+	})
+	new("TextLabel", {
+		Parent = note,
+		Position = UDim2.fromOffset(10, 21),
+		Size = UDim2.new(1, -18, 0, 16),
+		BackgroundTransparency = 1,
+		Text = text or "",
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 13,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 32,
+	})
+	reg(noteTitle, "text")
+	tween(note, { BackgroundTransparency = 0 }, 0.15)
+	task.delay(duration or 2.6, function()
+		tween(note, { BackgroundTransparency = 1 }, 0.18)
+		task.wait(0.22)
+		note:Destroy()
+	end)
+end
+
+local unloadedHintRef -- forward: assigned when the overlay is built
+
+-- ============ window visibility animation ============
+local function showWindow()
+	outline.Visible = true
+	uiScaleAnim.Scale = 0.9
+	tween(uiScaleAnim, { Scale = 1 }, 0.28, Enum.EasingStyle.Back)
+end
+local function hideWindow()
+	tween(uiScaleAnim, { Scale = 0.92 }, 0.15, Enum.EasingStyle.Quad)
+	task.delay(0.15, function()
+		outline.Visible = false
+	end)
+end
+
+-- ============ unloaded overlay (full-screen fade + reload screen) ============
+local unloaded = false
+local unloadedGui = new("Frame", {
+	Name = "Unloaded",
+	Parent = screenGui,
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = Color3.fromRGB(6, 6, 6),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 50,
+	Active = true,
+})
+new("ImageLabel", { -- faint dot-grid behind the wordmark
+	Name = "Pattern",
+	Parent = unloadedGui,
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	Image = PATTERN,
+	ImageColor3 = Color3.fromRGB(16, 16, 16),
+	ImageTransparency = 0.15,
+	ScaleType = Enum.ScaleType.Tile,
+	TileSize = UDim2.fromOffset(8, 8),
+	BorderSizePixel = 0,
+	ZIndex = 50,
+})
+local unloadedWordmark = new("TextLabel", {
+	Parent = unloadedGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, -16),
+	Size = UDim2.fromOffset(400, 52),
+	BackgroundTransparency = 1,
+	Text = 'game<font color="#99c427"><b>sense</b></font>',
+	RichText = true,
+	TextColor3 = Color3.fromRGB(217, 217, 217),
+	FontFace = zfont(Enum.FontWeight.Bold),
+	TextSize = 42,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	ZIndex = 51,
+})
+local unloadedHint = new("TextLabel", {
+	Parent = unloadedGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 34),
+	Size = UDim2.fromOffset(460, 18),
+	BackgroundTransparency = 1,
+	Text = "UI UNLOADED — PRESS INS TO RELOAD",
+	TextColor3 = Color3.fromRGB(109, 109, 109),
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	ZIndex = 51,
+})
+unloadedHintRef = unloadedHint
+
+local function showUnloaded()
+	unloaded = true
+	hideWindow()
+	unloadedGui.Visible = true
+	tween(unloadedGui, { BackgroundTransparency = 0.45 }, 0.25)
+end
+local function hideUnloaded()
+	unloaded = false
+	tween(unloadedGui, { BackgroundTransparency = 1 }, 0.18)
+	task.delay(0.18, function()
+		unloadedGui.Visible = false
+	end)
+	showWindow()
+end
+unloadedGui.InputBegan:Connect(function(input)
+	if unloaded and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+		hideUnloaded()
+	end
+end)
+
+-- disable every feature flag (menu/system flags keep their state)
+local DISABLE_EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true }
+local function disableAllFeatures()
+	local count = 0
+	for name, default in pairs(DEFAULTS) do
+		if type(default) == "boolean" and not DISABLE_EXEMPT[name] and Flags[name] then
+			setFlag(name, false)
+			count = count + 1
+		end
+	end
+	Hanami.Notify("Flags", "Disabled " .. count .. " flag(s)", 2.4)
+end
+
+-- ============ row builders (gamesense chrome) ============
+local popSections = {}
+local function registerPop(frame)
+	local pop = new("UIScale", { Parent = frame, Scale = 1 })
+	popSections[#popSections + 1] = { frame = frame, scale = pop }
+end
+local sectionOrder = 0
+local function nextOrder()
+	sectionOrder = sectionOrder + 1
+	return sectionOrder
+end
+
+-- Section: black outline -> 40 inline -> 23 body with bold title.
+local function makeSection(host, title)
+	local outline = new("Frame", {
+		Name = title,
+		Parent = host,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+		LayoutOrder = nextOrder(),
+	})
+	local body = new("Frame", {
+		Name = "Body",
+		Parent = outline,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = BODY,
+		BorderSizePixel = 0,
+	})
+	registerPop(outline)
+	local pad = new("UIPadding", {
+		Parent = body,
+		PaddingTop = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 12),
+		PaddingLeft = UDim.new(0, 14),
+		PaddingRight = UDim.new(0, 14),
+	})
+	new("UIListLayout", {
+		Parent = body,
+		FillDirection = Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, 10),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+	new("TextLabel", {
+		Parent = body,
+		Size = UDim2.new(1, 0, 0, 15),
+		BackgroundTransparency = 1,
+		Text = title,
+		TextColor3 = Color3.fromRGB(198, 198, 198),
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = 0,
+	})
+	return body
+end
+
+local rowOrder = 0
+local function nextRow()
+	rowOrder = rowOrder + 1
+	return rowOrder
+end
+
+local function baseRow(parent, height)
+	local row = new("Frame", {
+		Parent = parent,
+		Size = UDim2.new(1, 0, 0, height),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		LayoutOrder = nextRow(),
+	})
+	return row
+end
+
+-- toggle row: 12px box, accent fill + glow ring, click pulse
+local function makeToggle(parent, labelText, flagName, risky)
+	local row = baseRow(parent, 20)
+
+	local box = new("Frame", {
+		Parent = row,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.fromOffset(12, 12),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+	})
+	local boxScale = new("UIScale", { Parent = box, Scale = 1 })
+	local skin = new("Frame", {
+		Parent = box,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BorderSizePixel = 0,
+		BackgroundColor3 = BTN_TOP,
+	})
+	gradientV(skin, BTN_TOP, BTN_BOTTOM)
+	local fill = new("Frame", {
+		Parent = box,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BorderSizePixel = 0,
+		BackgroundColor3 = ACCENT,
+	})
+	reg(fill, "gradient", gradientV(fill, ACCENT, ACCENT_DARK))
+	local glow = new("UIStroke", {
+		Parent = box,
+		Color = ACCENT,
+		Thickness = 1.5,
+		Transparency = 1,
+	})
+	reg(glow, "stroke")
+
+	new("TextLabel", {
+		Parent = row,
+		Position = UDim2.fromOffset(20, 0),
+		Size = UDim2.new(1, -24, 1, 0),
+		BackgroundTransparency = 1,
+		Text = labelText,
+		TextColor3 = risky and RISKY or TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+
+	local hit = new("TextButton", {
+		Parent = row,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 2,
+	})
+
+	local function paint()
+		local on = Flags[flagName] and true or false
+		fill.BackgroundTransparency = on and 0 or 1
+		tween(glow, { Transparency = on and 0.1 or 1 }, 0.25)
+	end
+	syncs[#syncs + 1] = paint
+	paint()
+
+	hit.MouseButton1Click:Connect(function()
+		setFlag(flagName, not Flags[flagName])
+		tween(boxScale, { Scale = 0.72 }, 0.08, Enum.EasingStyle.Quad)
+		task.delay(0.08, function()
+			tween(boxScale, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
+		end)
+	end)
+	return row
+end
+
+-- slider row: name left, value right, thin accent-filled track
+local function makeSlider(parent, labelText, flagName, min, max, step, suffix)
+	local row = baseRow(parent, 34)
+
+	new("TextLabel", {
+		Parent = row,
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(0.6, 0, 0, 14),
+		BackgroundTransparency = 1,
+		Text = labelText,
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	local valueLabel = new("TextLabel", {
+		Parent = row,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.new(0, 64, 0, 14),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = Color3.fromRGB(217, 217, 217),
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	})
+
+	local outlineFrame = new("Frame", {
+		Parent = row,
+		Position = UDim2.fromOffset(0, 19),
+		Size = UDim2.new(1, 0, 0, 6),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+	})
+	local track = new("TextButton", {
+		Parent = outlineFrame,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = TRACK,
+	})
+	gradientV(track, TRACK, TRACK_DARK)
+	local fill = new("Frame", {
+		Parent = track,
+		Size = UDim2.new(0, 0, 1, 0),
+		BorderSizePixel = 0,
+		BackgroundColor3 = ACCENT,
+	})
+	reg(fill, "gradient", gradientV(fill, ACCENT, ACCENT_DARK))
+
+	local dragging = false
+	local function formatValue(v)
+		v = tonumber(string.format("%.4f", v))
+		if step >= 1 then
+			return string.format("%d", v) .. (suffix or "")
+		end
+		return string.format("%g", v) .. (suffix or "")
+	end
+	local function paint()
+		local v = clamp(tonumber(Flags[flagName]) or min, min, max)
+		local rel = (max > min) and ((v - min) / (max - min)) or 0
+		fill.Size = UDim2.new(rel, 0, 1, 0)
+		valueLabel.Text = formatValue(v)
+	end
+	syncs[#syncs + 1] = paint
+	paint()
+
+	local function setFromX(x)
+		local absPos = track.AbsolutePosition.X
+		local absSize = track.AbsoluteSize.X
+		if absSize <= 0 then
+			return
+		end
+		local rel = clamp((x - absPos) / absSize, 0, 1)
+		local raw = min + (max - min) * rel
+		local snapped = math.floor(raw / step + 0.5) * step
+		setFlag(flagName, clamp(tonumber(string.format("%.4f", snapped)), min, max))
+	end
+
+	track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			setFromX(input.Position.X)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			setFromX(input.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+	return row
+end
+
+-- dropdown row: label left, 12px-outline gradient box right with caret image
+local function makeDropdown(parent, labelText, flagName, options)
+	local row = baseRow(parent, 24)
+	row.ClipsDescendants = false
+	row.ZIndex = 6
+
+	new("TextLabel", {
+		Parent = row,
+		Size = UDim2.new(0.52, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Text = labelText,
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 6,
+	})
+
+	local outlineFrame = new("Frame", {
+		Parent = row,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.new(0.46, 0, 0, 20),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+		ZIndex = 6,
+	})
+	local back = new("TextButton", {
+		Parent = outlineFrame,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = BTN_TOP,
+		ZIndex = 6,
+	})
+	gradientV(back, BTN_TOP, BTN_BOTTOM)
+	local valueText = new("TextLabel", {
+		Parent = back,
+		Position = UDim2.fromOffset(7, 0),
+		Size = UDim2.new(1, -28, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 6,
+	})
+	local caret = new("ImageLabel", {
+		Parent = back,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -6, 0.5, 0),
+		Size = UDim2.fromOffset(10, 8),
+		BackgroundTransparency = 1,
+		Image = DLL_ARROW,
+		ImageColor3 = Color3.fromRGB(180, 180, 180),
+		ScaleType = Enum.ScaleType.Fit,
+		ZIndex = 6,
+	})
+
+	local listHeight = #options * 22 + 2
+	local list = new("Frame", {
+		Parent = outlineFrame,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 1, 2),
+		Size = UDim2.new(1, 0, 0, listHeight),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 10,
+	})
+	new("UIListLayout", {
+		Parent = list,
+		FillDirection = Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, 0),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+	new("UIPadding", {
+		Parent = list,
+		PaddingTop = UDim.new(0, 1),
+		PaddingBottom = UDim.new(0, 1),
+		PaddingLeft = UDim.new(0, 1),
+		PaddingRight = UDim.new(0, 1),
+	})
+
+	local function paint()
+		valueText.Text = tostring(Flags[flagName])
+	end
+	syncs[#syncs + 1] = paint
+
+	for index, option in ipairs(options) do
+		local opt = new("TextButton", {
+			Parent = list,
+			Size = UDim2.new(1, 0, 0, 22),
+			BackgroundColor3 = BTN_BOTTOM,
+			BorderSizePixel = 0,
+			Text = "",
+			AutoButtonColor = false,
+			LayoutOrder = index,
+			ZIndex = 10,
+		})
+		gradientV(opt, BTN_TOP, BTN_BOTTOM)
+		new("TextLabel", {
+			Parent = opt,
+			Position = UDim2.fromOffset(8, 0),
+			Size = UDim2.new(1, -16, 1, 0),
+			BackgroundTransparency = 1,
+			Text = option,
+			TextColor3 = TEXT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 10,
+		})
+		opt.MouseEnter:Connect(function() tween(opt, { BackgroundColor3 = ACCENT_SOFT }, 0.1) end)
+		opt.MouseLeave:Connect(function() tween(opt, { BackgroundColor3 = BTN_BOTTOM }, 0.1) end)
+		opt.MouseButton1Click:Connect(function()
+			list.Visible = false
+			setFlag(flagName, option)
+		end)
+	end
+	paint()
+
+	local listOpen = false
+	local function setListVisible(open)
+		listOpen = open
+		if open then
+			list.Visible = true
+			list.Size = UDim2.new(1, 0, 0, 4)
+			tween(list, { Size = UDim2.new(1, 0, 0, listHeight) }, 0.18)
+			tween(caret, { Rotation = 180 }, 0.18)
+		else
+			tween(list, { Size = UDim2.new(1, 0, 0, 4) }, 0.14)
+			tween(caret, { Rotation = 0 }, 0.14)
+			task.delay(0.14, function()
+				list.Visible = false
+			end)
+		end
+	end
+	back.MouseButton1Click:Connect(function()
+		setListVisible(not listOpen)
+	end)
+	return row
+end
+
+-- plain info text row (dim)
+local function makeLabel(parent, text)
+	local row = baseRow(parent, 0)
+	row.AutomaticSize = Enum.AutomaticSize.Y
+	new("TextLabel", {
+		Parent = row,
+		Size = UDim2.new(1, 0, 0, 34),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = TEXT_DIM,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 12,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+	})
+	return row
+end
+
+-- small gray button (solid, high contrast on dark body)
+local BTN_FACE = Color3.fromRGB(74, 74, 74)
+local BTN_FACE_HOVER = Color3.fromRGB(99, 99, 99)
+local BTN_TEXT = Color3.fromRGB(229, 229, 229)
+local function makeButton(parent, text, onClick)
+	local btn = new("TextButton", {
+		Parent = parent,
+		Size = UDim2.new(1, 0, 0, 22),
+		BackgroundColor3 = BTN_FACE,
+		BorderSizePixel = 0,
+		Text = text,
+		TextColor3 = BTN_TEXT,
+		TextStrokeTransparency = 0.55,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 12,
+		AutoButtonColor = false,
+		LayoutOrder = nextRow(),
+	})
+	new("UIStroke", { Parent = btn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+	btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = BTN_FACE_HOVER }, 0.12) end)
+	btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = BTN_FACE }, 0.12) end)
+	btn.MouseButton1Click:Connect(function()
+		local ok, err = pcall(onClick)
+		if not ok then
+			warn("[Hanami] button '" .. text .. "' error: " .. tostring(err))
+		end
+	end)
+	return btn
+end
+
+-- Combat page weapon selector: full-width box, icon + name, cycles options
+local function makeWeaponSelector(parent)
+	local row = baseRow(parent, 34)
+	row.LayoutOrder = 0
+
+	local outlineFrame = new("Frame", {
+		Parent = row,
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+	})
+	local back = new("TextButton", {
+		Parent = outlineFrame,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = BTN_TOP,
+	})
+	gradientV(back, BTN_TOP, BTN_BOTTOM)
+	local icon = new("ImageLabel", {
+		Parent = back,
+		Position = UDim2.fromOffset(10, 4),
+		Size = UDim2.fromOffset(22, 22),
+		BackgroundTransparency = 1,
+		Image = WEAPON_ICONS[Flags.weapon],
+		ImageColor3 = Color3.fromRGB(205, 205, 205),
+		ScaleType = Enum.ScaleType.Fit,
+	})
+	local backScale = new("UIScale", { Parent = back, Scale = 1 })
+	back.MouseEnter:Connect(function() tween(back, { BackgroundColor3 = Color3.fromRGB(215, 215, 215) }, 0.12) end)
+	back.MouseLeave:Connect(function() tween(back, { BackgroundColor3 = Color3.fromRGB(255, 255, 255) }, 0.12) end)
+	local nameLabel = new("TextLabel", {
+		Parent = back,
+		Position = UDim2.fromOffset(40, 0),
+		Size = UDim2.new(1, -80, 1, 0),
+		BackgroundTransparency = 1,
+		Text = Flags.weapon,
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	new("ImageLabel", {
+		Parent = back,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -8, 0.5, 0),
+		Size = UDim2.fromOffset(12, 10),
+		BackgroundTransparency = 1,
+		Image = DLL_ARROW,
+		ImageColor3 = Color3.fromRGB(200, 200, 200),
+		ScaleType = Enum.ScaleType.Fit,
+	})
+
+	local function paint()
+		nameLabel.Text = tostring(Flags.weapon)
+		icon.Image = WEAPON_ICONS[Flags.weapon] or WEAPON_ICONS["Global"]
+	end
+	syncs[#syncs + 1] = paint
+
+	back.MouseButton1Click:Connect(function()
+		tween(backScale, { Scale = 0.96 }, 0.08, Enum.EasingStyle.Quad)
+		task.delay(0.08, function() tween(backScale, { Scale = 1 }, 0.26, Enum.EasingStyle.Back) end)
+		local current = tostring(Flags.weapon)
+		local index = 1
+		for i, name in ipairs(WEAPON_ORDER) do
+			if name == current then
+				index = i
+				break
+			end
+		end
+		local nextIndex = (index % #WEAPON_ORDER) + 1
+		setFlag("weapon", WEAPON_ORDER[nextIndex])
+	end)
+	return row
+end
+
+-- ============ pages ============
+local pages = {}
+local function makePage(name)
+	local page = new("ScrollingFrame", {
+		Name = name,
+		Parent = content,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 5,
+		ScrollBarImageColor3 = SCROLLBAR,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Visible = false,
+		ZIndex = 2,
+	})
+	new("UIListLayout", {
+		Parent = page,
+		FillDirection = Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, 0),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+	new("UIPadding", {
+		Parent = page,
+		PaddingTop = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 8),
+		PaddingLeft = UDim.new(0, 12),
+		PaddingRight = UDim.new(0, 8),
+	})
+	pages[name] = page
+	return page
+end
+
+local function twoColumns(page)
+	local row = new("Frame", {
+		Parent = page,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	})
+	local colL = new("Frame", {
+		Parent = row,
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(0.5, -6, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	})
+	local colR = new("Frame", {
+		Parent = row,
+		Position = UDim2.new(0.5, 6, 0, 0),
+		Size = UDim2.new(0.5, -6, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	})
+	for _, col in ipairs({ colL, colR }) do
+		new("UIListLayout", {
+			Parent = col,
+			FillDirection = Enum.FillDirection.Vertical,
+			Padding = UDim.new(0, 10),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		})
+	end
+	return colL, colR
+end
+
+-- ---- Combat ----
+do
+	local page = makePage("Combat")
+	local colL, colR = twoColumns(page)
+
+	makeWeaponSelector(colL)
+
+	local aimbot = makeSection(colL, "Aimbot")
+	makeToggle(aimbot, "Aimbot", "sa_enabled")
+	makeSlider(aimbot, "FOV", "sa_fov", 10, 240, 1, "°")
+	makeSlider(aimbot, "Smoothness", "sa_smooth", 0, 100, 1, "%")
+
+	local accuracy = makeSection(colR, "Accuracy")
+	makeToggle(accuracy, "No recoil", "wm_norecoil")
+	makeToggle(accuracy, "No spread", "wm_nospread")
+
+	local about = makeSection(colR, "About")
+	makeLabel(about, "State only — no aim logic is included. Attach your own via Hanami.OnFlag.")
+end
+
+-- ---- ESP ----
+do
+	local page = makePage("ESP")
+	local colL, colR = twoColumns(page)
+
+	local s1 = makeSection(colL, "Player ESP")
+	makeToggle(s1, "Boxes", "esp_boxes")
+	makeDropdown(s1, "Box type", "esp_box_type", { "Corner", "Full", "Filled" })
+	makeToggle(s1, "Health bar", "esp_healthbar")
+	makeToggle(s1, "Names", "esp_names")
+
+	local s2 = makeSection(colR, "Render")
+	makeToggle(s2, "Distance", "esp_distance")
+	makeToggle(s2, "Tracers", "esp_tracers")
+	makeToggle(s2, "Chams", "esp_chams")
+	makeLabel(s2, "Drawing logic is not included — flags hold state for your own renderer.")
+end
+
+-- ---- World Visuals ----
+do
+	local page = makePage("World Visuals")
+	local colL, colR = twoColumns(page)
+
+	local s1 = makeSection(colL, "Lighting")
+	makeToggle(s1, "Fullbright", "fv_fullbright")
+	makeToggle(s1, "No fog", "fv_nofog")
+	makeDropdown(s1, "Time of day", "fv_timecycle", { "Default", "Day", "Sunset", "Midnight" })
+
+	local s2 = makeSection(colR, "About")
+	makeLabel(s2, "Lighting state only — apply to game.Lighting from your own code via Hanami.OnFlag.")
+end
+
+-- ---- Misc / Exploits ----
+do
+	local page = makePage("Misc / Exploits")
+	local colL, colR = twoColumns(page)
+
+	local s1 = makeSection(colL, "Movement")
+	makeToggle(s1, "Speed boost", "speed_enabled")
+	makeSlider(s1, "Extra studs (1–10)", "speed_studs", 1, 10, 1, " studs")
+	makeToggle(s1, "Spider", "spider")
+
+	local s2 = makeSection(colR, "Camera")
+	makeToggle(s2, "Freecam", "freecam")
+	makeLabel(s2, "Speed is capped to 1–10 extra studs. Behavior is yours to wire via Hanami.OnFlag.")
+end
+
+-- ============ Settings ============
+local settingsPage = makePage("Settings")
+
+local cfgSection = makeSection(settingsPage, "Configs")
+local cfgNameOutline = new("Frame", {
+	Parent = cfgSection,
+	Size = UDim2.new(1, 0, 0, 24),
+	BackgroundColor3 = OUTLINE,
+	BorderSizePixel = 0,
+	LayoutOrder = nextRow(),
+})
+local cfgName = new("TextBox", {
+	Parent = cfgNameOutline,
+	Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = BTN_BOTTOM,
+	BorderSizePixel = 0,
+	Text = "",
+	PlaceholderText = "Config name…",
+	PlaceholderColor3 = TEXT_FAINT,
+	TextColor3 = TEXT,
+	FontFace = pfont(Enum.FontWeight.Regular),
+	TextSize = 12,
+	ClearTextOnFocus = false,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+gradientV(cfgName, BTN_TOP, BTN_BOTTOM)
+new("UIPadding", { Parent = cfgName, PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) })
+
+local cfgBtnRow = new("Frame", {
+	Parent = cfgSection,
+	Size = UDim2.new(1, 0, 0, 22),
+	BackgroundTransparency = 1,
+	LayoutOrder = nextRow(),
+})
+local cfgButtons = {}
+local cfgBtnLabels = { "Create", "Update", "Load", "Refresh" }
+for i, labelText in ipairs(cfgBtnLabels) do
+	local b = new("TextButton", {
+		Parent = cfgBtnRow,
+		Position = UDim2.new((i - 1) * 0.25, i * 2 - 4, 0, 0),
+		Size = UDim2.new(0.25, -4, 1, 0),
+		BackgroundColor3 = BTN_FACE,
+		BorderSizePixel = 0,
+		Text = labelText,
+		TextColor3 = BTN_TEXT,
+		TextStrokeTransparency = 0.55,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 11,
+		AutoButtonColor = false,
+	})
+	new("UIStroke", { Parent = b, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+	b.MouseEnter:Connect(function() tween(b, { BackgroundColor3 = Color3.fromRGB(140, 165, 45), TextColor3 = Color3.fromRGB(20, 20, 10) }, 0.1) end)
+	b.MouseLeave:Connect(function() tween(b, { BackgroundColor3 = BTN_FACE, TextColor3 = BTN_TEXT }, 0.1) end)
+	cfgButtons[labelText] = b
+end
+
+local cfgList = new("ScrollingFrame", {
+	Parent = cfgSection,
+	Size = UDim2.new(1, 0, 0, 104),
+	BackgroundColor3 = OUTLINE,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 4,
+	ScrollBarImageColor3 = SCROLLBAR,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	LayoutOrder = nextRow(),
+})
+local cfgListInner = new("Frame", {
+	Parent = cfgList,
+	Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = BODY,
+	BorderSizePixel = 0,
+	AutomaticSize = Enum.AutomaticSize.Y,
+})
+new("UIListLayout", {
+	Parent = cfgListInner,
+	FillDirection = Enum.FillDirection.Vertical,
+	Padding = UDim.new(0, 2),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+})
+new("UIPadding", {
+	Parent = cfgListInner,
+	PaddingTop = UDim.new(0, 3),
+	PaddingBottom = UDim.new(0, 3),
+	PaddingLeft = UDim.new(0, 3),
+	PaddingRight = UDim.new(0, 3),
+})
+
+local function trim(s)
+	return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+local function configExists(name)
+	for _, n in ipairs(listConfigs()) do
+		if n == name then
+			return true
+		end
+	end
+	return false
+end
+
+local function refreshConfigList()
+	for _, child in ipairs(cfgListInner:GetChildren()) do
+		if child:IsA("Frame") or child:IsA("TextLabel") then
+			child:Destroy()
+		end
+	end
+	local names = listConfigs()
+	if #names == 0 then
+		new("TextLabel", {
+			Parent = cfgListInner,
+			Size = UDim2.new(1, 0, 0, 24),
+			BackgroundTransparency = 1,
+			Text = "No configs saved yet.",
+			TextColor3 = TEXT_DIM,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 12,
+		})
+		return names
+	end
+	for i, name in ipairs(names) do
+		local row = new("Frame", {
+			Parent = cfgListInner,
+			Size = UDim2.new(1, 0, 0, 24),
+			BackgroundTransparency = 1,
+			LayoutOrder = i,
+		})
+		local loadBtn = new("TextButton", {
+			Parent = row,
+			Size = UDim2.new(1, -30, 1, 0),
+			BackgroundTransparency = 1,
+			Text = name,
+			TextColor3 = TEXT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			AutoButtonColor = false,
+		})
+		new("UIPadding", { Parent = loadBtn, PaddingLeft = UDim.new(0, 6) })
+		loadBtn.MouseEnter:Connect(function() tween(loadBtn, { TextColor3 = Color3.fromRGB(235, 235, 235) }, 0.1) end)
+		loadBtn.MouseLeave:Connect(function() tween(loadBtn, { TextColor3 = TEXT }, 0.1) end)
+		loadBtn.MouseButton1Click:Connect(function()
+			local ok, err = loadConfig(name)
+			if ok then
+				Hanami.Notify("Configs", "Loaded '" .. name .. "'", 2)
+			else
+				Hanami.Notify("Configs", "Load failed: " .. tostring(err), 3)
+			end
+		end)
+		local del = new("TextButton", {
+			Parent = row,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, 0, 0.5, 0),
+			Size = UDim2.fromOffset(24, 18),
+			BackgroundColor3 = BTN_TOP,
+			BorderSizePixel = 0,
+			Text = "×",
+			TextColor3 = TEXT_DIM,
+			FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 12,
+			AutoButtonColor = false,
+		})
+		gradientV(del, BTN_TOP, BTN_BOTTOM)
+		del.MouseButton1Click:Connect(function()
+			deleteConfig(name)
+			refreshConfigList()
+			Hanami.Notify("Configs", "Deleted '" .. name .. "'", 2)
+		end)
+	end
+	return names
+end
+
+local function currentConfigName()
+	local name = trim(cfgName.Text)
+	if name == "" then
+		Hanami.Notify("Configs", "Enter a config name first.", 2.2)
+		cfgName:CaptureFocus()
+		return nil
+	end
+	if name:find("[/\\:*?\"<>|]") then
+		Hanami.Notify("Configs", "Name contains invalid characters.", 2.2)
+		return nil
+	end
+	return name
+end
+
+cfgButtons["Create"].MouseButton1Click:Connect(function()
+	local name = currentConfigName()
+	if not name then return end
+	if configExists(name) then
+		Hanami.Notify("Configs", "'" .. name .. "' already exists — use Update.", 2.4)
+		return
+	end
+	saveConfig(name)
+	refreshConfigList()
+	Hanami.Notify("Configs", "Created '" .. name .. "'", 2)
+end)
+cfgButtons["Update"].MouseButton1Click:Connect(function()
+	local name = currentConfigName()
+	if not name then return end
+	saveConfig(name)
+	refreshConfigList()
+	Hanami.Notify("Configs", "Updated '" .. name .. "'", 2)
+end)
+cfgButtons["Load"].MouseButton1Click:Connect(function()
+	local name = currentConfigName()
+	if not name then return end
+	local ok, err = loadConfig(name)
+	if ok then
+		Hanami.Notify("Configs", "Loaded '" .. name .. "'", 2)
+	else
+		Hanami.Notify("Configs", "Load failed: " .. tostring(err), 3)
+	end
+end)
+cfgButtons["Refresh"].MouseButton1Click:Connect(function()
+	local names = refreshConfigList()
+	Hanami.Notify("Configs", "Found " .. #names .. " config(s)", 1.6)
+end)
+refreshConfigList()
+
+-- Appearance section: theme + font pickers
+local appearanceSection = makeSection(settingsPage, "Appearance")
+makeDropdown(appearanceSection, "Theme", "theme", { "Gamesense", "Crimson", "Azure", "Amethyst", "Gold", "Mono" })
+makeDropdown(appearanceSection, "Font", "font", { "SourceSansPro", "Gotham", "RobotoMono" })
+makeLabel(appearanceSection, "Themes recolor the accent live. Font applies on click. Both persist with configs.")
+
+-- Window section: width / height tweakers
+local windowSection = makeSection(settingsPage, "Window")
+makeSlider(windowSection, "Width", "ui_width", 520, 940, 10, "px")
+makeSlider(windowSection, "Height", "ui_height", 400, 760, 10, "px")
+Hanami.OnFlag("ui_width", function(v)
+	outline.Size = UDim2.fromOffset(clamp(tonumber(v) or 580, 520, 940), clamp(tonumber(Flags.ui_height) or 640, 400, 760))
+end)
+Hanami.OnFlag("ui_height", function(v)
+	outline.Size = UDim2.fromOffset(clamp(tonumber(Flags.ui_width) or 580, 520, 940), clamp(tonumber(v) or 640, 400, 760))
+end)
+syncs[#syncs + 1] = function() -- re-apply window size after a config load
+	local w = clamp(tonumber(Flags.ui_width) or 580, 520, 940)
+	local h = clamp(tonumber(Flags.ui_height) or 640, 400, 760)
+	outline.Size = UDim2.fromOffset(w, h)
+end
+
+-- Menu section
+local menuKey = Enum.KeyCode.Insert
+local capturingKey = false
+local keyValueText
+
+local menuSection = makeSection(settingsPage, "Menu")
+do
+	local row = baseRow(menuSection, 24)
+	new("TextLabel", {
+		Parent = row,
+		Size = UDim2.new(0.52, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "Menu keybind",
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	local keyOutline = new("Frame", {
+		Parent = row,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.new(0.34, 0, 0, 20),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+	})
+	local keyBtn = new("TextButton", {
+		Parent = keyOutline,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BorderSizePixel = 0,
+		BackgroundColor3 = BTN_FACE,
+		Text = "INS",
+		TextColor3 = BTN_TEXT,
+		TextStrokeTransparency = 0.55,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 12,
+		AutoButtonColor = false,
+	})
+	new("UIStroke", { Parent = keyBtn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+	keyBtn.MouseEnter:Connect(function() tween(keyBtn, { BackgroundColor3 = BTN_FACE_HOVER }, 0.1) end)
+	keyBtn.MouseLeave:Connect(function() tween(keyBtn, { BackgroundColor3 = BTN_FACE }, 0.1) end)
+	keyValueText = keyBtn
+	keyBtn.MouseButton1Click:Connect(function()
+		capturingKey = true
+		keyBtn.Text = "..."
+		keyBtn.TextColor3 = Color3.fromRGB(255, 214, 64)
+	end)
+end
+makeSlider(menuSection, "Menu scale", "menu_scale", 0.8, 1.2, 0.05, "x")
+makeToggle(menuSection, "Notifications", "notifications")
+makeToggle(menuSection, "Watermark", "watermark")
+makeButton(menuSection, "Unload", showUnloaded)
+makeButton(menuSection, "Disable all", disableAllFeatures)
+makeLabel(menuSection, "Unload fades everything to the reload screen — press the menu key (or click it) to come back. Disable all turns every feature flag off.")
+
+local function prettyKey(k)
+	if not k then
+		return "[-]"
+	end
+	return tostring(k):gsub("^Enum%.KeyCode%.", "")
+end
+
+local refreshKeyUI
+refreshKeyUI = function()
+	local pretty = prettyKey(menuKey)
+	keyValueText.Text = pretty
+	keyValueText.TextColor3 = menuKey and BTN_TEXT or TEXT_FAINT
+	footerKey.Text = pretty .. " — toggle menu"
+	if unloadedHintRef then
+		unloadedHintRef.Text = "UI UNLOADED — PRESS " .. pretty .. " TO RELOAD"
+	end
+end
+
+function Hanami.SetMenuKey(keyCode)
+	if keyCode ~= nil and typeof(keyCode) ~= "EnumItem" then
+		return
+	end
+	menuKey = keyCode
+	refreshKeyUI()
+end
+
+Hanami.OnFlag("menu_scale", function(v)
+	uiScale.Scale = clamp(tonumber(v) or 1, 0.8, 1.2)
+end)
+
+-- ============ Players ============
+local playersPage = makePage("Players")
+local rosterSection = makeSection(playersPage, "Roster")
+local rosterRowMap = {}
+local rosterQuery = ""
+local function applyRosterFilter()
+	for row, key in pairs(rosterRowMap) do
+		row.Visible = (rosterQuery == "" or key:find(rosterQuery, 1, true) ~= nil)
+	end
+end
+local searchOrder = nextRow()
+local searchOutline = new("Frame", {
+	Parent = rosterSection,
+	Size = UDim2.new(1, 0, 0, 24),
+	BackgroundColor3 = OUTLINE,
+	BorderSizePixel = 0,
+	LayoutOrder = searchOrder,
+})
+local searchBox = new("TextBox", {
+	Parent = searchOutline,
+	Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = BTN_BOTTOM,
+	BorderSizePixel = 0,
+	Text = "",
+	PlaceholderText = "Search…",
+	PlaceholderColor3 = TEXT_FAINT,
+	TextColor3 = TEXT,
+	FontFace = pfont(Enum.FontWeight.Regular),
+	TextSize = 12,
+	ClearTextOnFocus = false,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+gradientV(searchBox, BTN_TOP, BTN_BOTTOM)
+new("UIPadding", { Parent = searchBox, PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) })
+searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	rosterQuery = searchBox.Text:lower()
+	applyRosterFilter()
+end)
+local rosterHolder = new("Frame", {
+	Name = "RosterList",
+	Parent = rosterSection,
+	Size = UDim2.new(1, 0, 0, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1,
+	LayoutOrder = nextRow(),
+})
+new("UIListLayout", {
+	Parent = rosterHolder,
+	FillDirection = Enum.FillDirection.Vertical,
+	Padding = UDim.new(0, 3),
+	SortOrder = Enum.SortOrder.Name,
+})
+
+local refreshRoster
+refreshRoster = function()
+	rosterRowMap = {}
+	for _, child in ipairs(rosterHolder:GetChildren()) do
+		if child:IsA("Frame") or child:IsA("TextLabel") then
+			child:Destroy()
+		end
+	end
+	local current = Players:GetPlayers()
+	new("TextLabel", {
+		Parent = rosterHolder,
+		Size = UDim2.new(1, 0, 0, 14),
+		BackgroundTransparency = 1,
+		Text = "Players — " .. #current,
+		TextColor3 = TEXT_DIM,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	for _, plr in ipairs(current) do
+		local row = new("Frame", {
+			Parent = rosterHolder,
+			Size = UDim2.new(1, 0, 0, 22),
+			BackgroundTransparency = 1,
+		})
+		local plrLabel = new("TextLabel", {
+			Parent = row,
+			Position = UDim2.fromOffset(4, 0),
+			Size = UDim2.new(1, -8, 1, 0),
+			BackgroundTransparency = 1,
+			Text = string.format("%s   ·   %d", plr.Name, plr.UserId),
+			TextColor3 = (plr == LocalPlayer) and ACCENT or TEXT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		if plr == LocalPlayer then
+			reg(plrLabel, "text")
+		end
+		rosterRowMap[row] = string.format("%s %d", plr.Name, plr.UserId):lower()
+	end
+	applyRosterFilter()
+end
+makeButton(rosterSection, "Refresh players", function()
+	refreshRoster()
+end)
+refreshRoster()
+makeLabel(rosterSection, "Local reference only — lists players in your server. Nothing is sent anywhere.")
+
+-- ============ sidebar tabs ============
+local TAB_DEFS = {
+	{ name = "Combat", icon = ICON_COMBAT },
+	{ name = "ESP", icon = ICON_ESP },
+	{ name = "World Visuals", icon = ICON_WORLD },
+	{ name = "Misc / Exploits", icon = ICON_MISC },
+	{ name = "Settings", icon = ICON_SETTINGS },
+	{ name = "Players", icon = ICON_PLAYERS },
+}
+local currentTab = "Combat"
+local sideButtons = {}
+
+local sidebarLayout = new("UIListLayout", {
+	Parent = sidebar,
+	FillDirection = Enum.FillDirection.Vertical,
+	Padding = UDim.new(0, 0),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+})
+
+local function animatePageIn(page)
+	local regs = {}
+	for _, reg in ipairs(popSections) do
+		if reg.frame:IsDescendantOf(page) then
+			regs[#regs + 1] = reg
+		end
+	end
+	table.sort(regs, function(a, b)
+		return a.frame.LayoutOrder < b.frame.LayoutOrder
+	end)
+	for i, reg in ipairs(regs) do
+		reg.scale.Scale = 0.62
+		task.delay((i - 1) * 0.055, function()
+			tween(reg.scale, { Scale = 1 }, 0.32, Enum.EasingStyle.Back)
+		end)
+	end
+end
+
+local function selectTab(name)
+	currentTab = name
+	for tabName, page in pairs(pages) do
+		page.Visible = (tabName == name)
+	end
+	for tabName, refs in pairs(sideButtons) do
+		local active = tabName == name
+		refs.icon.ImageColor3 = active and ICON_ON or ICON_OFF
+		refs.bar.Visible = active
+		refs.glow.Visible = active
+		if active then
+			refs.bar.Size = UDim2.new(0, 3, 0, 0)
+			tween(refs.bar, { Size = UDim2.new(0, 3, 0, 46) }, 0.28, Enum.EasingStyle.Back)
+			refs.scale.Scale = 1.22
+			tween(refs.scale, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
+		end
+	end
+	pageTitle.Text = string.upper(name:gsub("%s+", " "))
+	animatePageIn(pages[name])
+end
+
+for index, def in ipairs(TAB_DEFS) do
+	local cell = new("TextButton", {
+		Name = def.name,
+		Parent = sidebar,
+		Size = UDim2.new(1, 0, 0, 64),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		LayoutOrder = index,
+	})
+	local bar = new("Frame", {
+		Parent = cell,
+		Position = UDim2.fromOffset(0, 9),
+		Size = UDim2.new(0, 3, 0, 46),
+		BackgroundColor3 = ACCENT,
+		BorderSizePixel = 0,
+		Visible = false,
+	})
+	reg(bar, "accent")
+	local glow = new("ImageLabel", {
+		Parent = cell,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.fromOffset(62, 62),
+		BackgroundTransparency = 1,
+		Image = def.icon,
+		ImageColor3 = ACCENT,
+		ImageTransparency = 0.6,
+		ScaleType = Enum.ScaleType.Fit,
+		Visible = false,
+	})
+	reg(glow, "image")
+	local icon = new("ImageLabel", {
+		Parent = cell,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		Size = UDim2.fromOffset(44, 44),
+		BackgroundTransparency = 1,
+		Image = def.icon,
+		ImageColor3 = ICON_OFF,
+		ScaleType = Enum.ScaleType.Fit,
+		ZIndex = 3,
+	})
+	local iconScale = new("UIScale", { Parent = icon, Scale = 1 })
+	cell.MouseEnter:Connect(function()
+		if currentTab ~= def.name then
+			tween(icon, { ImageColor3 = ICON_HOVER }, 0.12)
+			tween(iconScale, { Scale = 1.15 }, 0.18, Enum.EasingStyle.Back)
+		end
+	end)
+	cell.MouseLeave:Connect(function()
+		if currentTab ~= def.name then
+			tween(icon, { ImageColor3 = ICON_OFF }, 0.12)
+			tween(iconScale, { Scale = 1 }, 0.18)
+		end
+	end)
+	cell.MouseButton1Click:Connect(function()
+		selectTab(def.name)
+	end)
+	sideButtons[def.name] = { cell = cell, icon = icon, bar = bar, glow = glow, scale = iconScale }
+end
+
+-- ============ theme / font engine ============
+local function applyFont(name)
+	local path = FONT_FAMILIES[name] or FONT_FAMILIES.SourceSansPro
+	for _, entry in ipairs(fontWatch) do
+		pcall(function()
+			entry.obj.FontFace = Font.new(path, entry.weight)
+		end)
+	end
+end
+
+local function applyTheme(name)
+	local theme = THEMES[name] or THEMES.Gamesense
+	ACCENT = theme.Accent
+	ACCENT_DARK = theme.Dark
+	ACCENT_SOFT = theme.Soft
+	ICON_ON = theme.Accent
+	for _, entry in ipairs(themed) do
+		local obj, role = entry.obj, entry.role
+		if role == "accent" then
+			obj.BackgroundColor3 = ACCENT
+		elseif role == "gradient" then
+			entry.grad.Color = ColorSequence.new(ACCENT, ACCENT_DARK)
+		elseif role == "strip" then
+			entry.grad.Color = ColorSequence.new(ACCENT)
+		elseif role == "stroke" then
+			obj.Color = ACCENT
+		elseif role == "text" then
+			obj.TextColor3 = ACCENT
+		elseif role == "image" then
+			obj.ImageColor3 = ACCENT
+		end
+	end
+	for tabName, refs in pairs(sideButtons) do
+		local active = tabName == currentTab
+		refs.icon.ImageColor3 = active and ICON_ON or ICON_OFF
+		refs.glow.ImageColor3 = ACCENT
+	end
+	unloadedWordmark.Text = ('game<font color="#%s"><b>sense</b></font>'):format(theme.Hex)
+end
+
+local appliedTheme, appliedFont
+local function syncThemeFont()
+	if appliedTheme ~= Flags.theme then
+		appliedTheme = Flags.theme
+		applyTheme(Flags.theme)
+	end
+	if appliedFont ~= Flags.font then
+		appliedFont = Flags.font
+		applyFont(Flags.font)
+	end
+end
+syncs[#syncs + 1] = syncThemeFont
+syncThemeFont()
+
+-- ============ drag (caption strip only) ============
+local draggingWindow = false
+local dragOrigin, windowOrigin
+caption.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingWindow = true
+		dragOrigin = input.Position
+		windowOrigin = outline.Position
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if not draggingWindow then
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local delta = input.Position - dragOrigin
+		outline.Position = UDim2.new(windowOrigin.X.Scale, windowOrigin.X.Offset + delta.X, windowOrigin.Y.Scale, windowOrigin.Y.Offset + delta.Y)
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingWindow = false
+	end
+end)
+
+-- ============ resize grip (bottom-right, syncs ui_width / ui_height) ============
+local grip = new("Frame", {
+	Parent = outline,
+	AnchorPoint = Vector2.new(1, 1),
+	Position = UDim2.new(1, -2, 1, -2),
+	Size = UDim2.fromOffset(20, 20),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Active = true,
+	ZIndex = 20,
+})
+new("Frame", {
+	Parent = grip,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromOffset(10, 15),
+	Size = UDim2.fromOffset(14, 2),
+	Rotation = -45,
+	BackgroundColor3 = Color3.fromRGB(96, 96, 96),
+	BorderSizePixel = 0,
+	ZIndex = 20,
+})
+new("Frame", {
+	Parent = grip,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromOffset(15, 10),
+	Size = UDim2.fromOffset(9, 2),
+	Rotation = -45,
+	BackgroundColor3 = Color3.fromRGB(64, 64, 64),
+	BorderSizePixel = 0,
+	ZIndex = 20,
+})
+local resizing = false
+local resizeOrigin, baseWidth, baseHeight
+grip.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		resizing = true
+		resizeOrigin = input.Position
+		baseWidth = tonumber(Flags.ui_width) or 580
+		baseHeight = tonumber(Flags.ui_height) or 640
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if not resizing then
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local delta = input.Position - resizeOrigin
+		setFlag("ui_width", clamp(math.floor((baseWidth + delta.X) / 10 + 0.5) * 10, 520, 940))
+		setFlag("ui_height", clamp(math.floor((baseHeight + delta.Y) / 10 + 0.5) * 10, 400, 760))
+	end
+end)
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		resizing = false
+	end
+end)
+
+-- ============ menu key ============
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
+	if capturingKey then
+		if input.KeyCode == Enum.KeyCode.Escape then
+			-- cancel rebind
+		elseif input.KeyCode == Enum.KeyCode.Backspace or input.KeyCode == Enum.KeyCode.Delete then
+			menuKey = nil
+			Hanami.Notify("Menu", "Menu key unbound", 2)
+		else
+			menuKey = input.KeyCode
+			Hanami.Notify("Menu", "Menu key set to " .. prettyKey(menuKey), 2)
+		end
+		capturingKey = false
+		refreshKeyUI()
+		return
+	end
+	if gameProcessed then
+		return
+	end
+	if menuKey and input.KeyCode == menuKey then
+		if unloaded then
+			hideUnloaded()
+		elseif outline.Visible then
+			hideWindow()
+		else
+			showWindow()
+			Hanami.Notify("Menu", "Menu shown", 1.4)
+		end
+	end
+end)
+
+-- ============ watermark (stays visible when menu is hidden) ============
+local watermark = new("Frame", {
+	Name = "Watermark",
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -14, 0, 14),
+	Size = UDim2.fromOffset(154, 26),
+	BackgroundColor3 = OUTLINE,
+	BorderSizePixel = 0,
+	ZIndex = 25,
+})
+new("Frame", {
+	Parent = watermark,
+	Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = Color3.fromRGB(18, 18, 18),
+	BorderSizePixel = 0,
+	ZIndex = 25,
+})
+local wmBar = new("Frame", {
+	Parent = watermark,
+	Position = UDim2.fromOffset(0, 0),
+	Size = UDim2.new(0, 3, 1, 0),
+	BackgroundColor3 = ACCENT,
+	BorderSizePixel = 0,
+	ZIndex = 26,
+})
+reg(wmBar, "accent")
+local wmBrand = new("TextLabel", {
+	Parent = watermark,
+	Position = UDim2.fromOffset(10, 0),
+	Size = UDim2.new(0, 76, 1, 0),
+	BackgroundTransparency = 1,
+	Text = "gamesense",
+	TextColor3 = ACCENT,
+	FontFace = zfont(Enum.FontWeight.Bold),
+	TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 26,
+})
+local fpsLabel = new("TextLabel", {
+	Parent = watermark,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -10, 0, 0),
+	Size = UDim2.new(0, 64, 1, 0),
+	BackgroundTransparency = 1,
+	Text = "-- FPS",
+	TextColor3 = TEXT_DIM,
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 11,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	ZIndex = 26,
+})
+reg(wmBrand, "text")
+Hanami.OnFlag("watermark", function(v)
+	watermark.Visible = v and true or false
+end)
+watermark.Visible = Flags.watermark and true or false
+do
+	local RunService = game:GetService("RunService")
+	local fpsSmooth = 60
+	local fpsAccum = 0
+	RunService.Heartbeat:Connect(function(dt)
+		if dt > 0 then
+			fpsSmooth = fpsSmooth + ((1 / dt) - fpsSmooth) * 0.08
+		end
+		fpsAccum = fpsAccum + dt
+		if fpsAccum >= 0.5 then
+			fpsAccum = 0
+			fpsLabel.Text = string.format("%d FPS", math.floor(fpsSmooth + 0.5))
+		end
+	end)
+end
+
+-- ============ ambient glow loop ============
+task.spawn(function()
+	while true do
+		local t = os.clock()
+		for _, refs in pairs(sideButtons) do
+			if refs.glow.Visible then
+				refs.glow.ImageTransparency = 0.5 + (math.sin(t * 2.3) * 0.5 + 0.5) * 0.28
+			end
+		end
+		task.wait(0.05)
+	end
+end)
+
+-- ============ boot ============
+uiScaleAnim.Scale = 0.82
+task.defer(function()
+	tween(uiScaleAnim, { Scale = 1 }, 0.38, Enum.EasingStyle.Back)
+end)
+selectTab("Combat")
+refreshKeyUI()
+Hanami.Notify("gamesense", "ui preview loaded — press INS to hide", 4)
+
+return Hanami

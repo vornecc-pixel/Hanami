@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>gamesense — ui preview</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2218%22 fill=%22%230c0c0c%22/><text x=%2250%22 y=%2272%22 font-size=%2262%22 text-anchor=%22middle%22 fill=%22%2399c427%22 font-family=%22Arial Black%22>g</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Sans+Pro:wght@400;600;700&family=Zekton&display=swap" rel="stylesheet">
+<style>
+:root{
+  --accent:#99c427;
+  --accent2:#7c9e20;
+  --text:#cdcdcd;
+  --text-dim:#9a9a9a;
+  --text-faint:#6d6d6d;
+  --title:#c6c6c6;
+  --risky:#a5a578;
+  --bg0:#0c0c0c;
+  --bg1:#141414;
+  --bg2:#171717;
+  --bg3:#232323;
+  --bg4:#282828;
+  --line:#3c3c3c;
+  --scroll:#414141;
+  --tween:150ms;
+  --fs:13px;
+}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-user-select:none;user-select:none}
+html,body{height:100%;overflow:hidden}
+body{
+  background:#060606;
+  font-family:"Source Sans Pro","Helvetica Neue","Segoe UI",Arial,sans-serif;
+  color:var(--text);
+  overflow:hidden;
+}
+/* ---------- backdrop scene ---------- */
+#backdrop{
+  position:fixed;inset:0;
+  background:
+    radial-gradient(1200px 700px at 50% -10%, rgba(153,196,39,.06), transparent 55%),
+    radial-gradient(900px 600px at 85% 110%, rgba(153,196,39,.05), transparent 60%),
+    radial-gradient(circle at 18% 82%, #101009 0%, #060606 70%),
+    #060606;
+}
+#backdrop::after{
+  content:"";position:absolute;inset:0;opacity:.32;
+  background-image:
+    linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px);
+  background-size:56px 56px;
+  mask-image:radial-gradient(circle at 50% 45%, black 20%, transparent 75%);
+  -webkit-mask-image:radial-gradient(circle at 50% 45%, black 20%, transparent 75%);
+}
+#backdrop .glow{position:absolute;left:50%;top:50%;width:1100px;height:760px;transform:translate(-50%,-50%);
+  background:radial-gradient(ellipse at center, rgba(153,196,39,.055), transparent 60%);}
+.bgmark{position:absolute;bottom:-46px;left:-14px;font-family:"Zekton",monospace;font-size:300px;font-weight:700;
+  letter-spacing:-12px;color:rgba(255,255,255,.016);line-height:1;pointer-events:none;white-space:nowrap}
+
+/* ---------- watermark ---------- */
+#watermark{
+  position:fixed;top:0;right:0;z-index:400;height:20px;display:flex;align-items:center;gap:9px;
+  padding:0 22px;font-size:var(--fs);color:#d0d0d0;letter-spacing:.2px;
+  background:#000;
+  border-bottom:1px solid rgba(255,255,255,.05);
+  border-left:1px solid rgba(255,255,255,.06);
+  border-right:1px solid rgba(255,255,255,.06);
+  -webkit-mask-image:linear-gradient(90deg,transparent,black 22%,black 78%,transparent);
+          mask-image:linear-gradient(90deg,transparent,black 22%,black 78%,transparent);
+  font-variant-numeric:tabular-nums;
+}
+#watermark b,#watermark .acc{color:var(--accent);font-weight:700}
+#watermark small{font-size:calc(var(--fs) - 4px);color:#8a8a8a;margin-left:-7px}
+#watermark .clock{color:#d0d0d0}
+
+/* ---------- notifications ---------- */
+#notes{position:fixed;top:0;left:0;z-index:400;display:flex;flex-direction:column;gap:6px;padding-top:80px;padding-left:5px}
+.note{
+  height:20px;display:flex;align-items:center;padding:0 22px;font-size:var(--fs);color:#d0d0d0;white-space:nowrap;
+  background:#000;opacity:0;transform:translateX(-30px);
+  -webkit-mask-image:linear-gradient(90deg,transparent,black 10%,black 88%,transparent);
+          mask-image:linear-gradient(90deg,transparent,black 10%,black 88%,transparent);
+  animation:noteIn .4s cubic-bezier(.2,.9,.25,1) forwards;
+}
+.note.leaving{transition:opacity .25s,transform .25s;opacity:0 !important;transform:translateX(-12px) !important}
+.note b{color:var(--accent)}
+@keyframes noteIn{to{opacity:1;transform:translateX(0)}}
+
+/* ---------- stage & scaling ---------- */
+#stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:10}
+#winScale{transform-origin:center center}
+
+/* ---------- the window (chrome) ---------- */
+#window{
+  position:relative;width:700px;height:612px;background:var(--bg0);border:1px solid #000;
+  box-shadow:0 46px 90px rgba(0,0,0,.72),0 10px 28px rgba(0,0,0,.6),0 0 0 1px rgba(0,0,0,.9);
+  transition:opacity var(--tween) ease,transform var(--tween) ease,filter var(--tween) ease;
+}
+#window.faded{opacity:0;pointer-events:none;transform:scale(.965) translateY(10px);filter:blur(6px)}
+.chrome1{position:absolute;inset:1px;background:var(--line)}
+.chrome2{position:absolute;inset:1px;background:var(--bg4)}
+.chrome3{position:absolute;inset:1px;background:var(--line)}
+.pattern{
+  position:absolute;inset:1px;background-color:var(--bg1);overflow:hidden;transition:opacity var(--tween) ease;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Cpath d='M0 0h8v8H0z' fill='%23141414'/%3E%3Cpath d='M0 0l8 8M8 0L0 8' stroke='%230c0c0c' stroke-width='.7'/%3E%3C/svg%3E");
+}
+.pattern::before{
+  content:"";position:absolute;top:0;left:0;right:0;height:4px;z-index:6;
+  background:linear-gradient(180deg,#0c0c0c 0%,rgba(12,12,12,.45) 55%,transparent 100%);
+}
+.window-inner{position:absolute;inset:1px;display:flex;overflow:hidden}
+
+/* ---------- sidebar ---------- */
+.sidebar{
+  width:75px;min-width:75px;background:var(--bg0);border-right:1px solid #282828;
+  position:relative;z-index:5;display:flex;flex-direction:column;padding-top:10px;
+}
+.sidebar::after{content:"";position:absolute;right:0;top:0;bottom:0;width:1px;background:#000;opacity:.6}
+.tab{
+  position:relative;width:100%;height:64px;display:flex;align-items:center;justify-content:center;
+  cursor:pointer;background:transparent;border:none;outline:none;color:#6d6d6d;transition:color var(--tween) ease;
+}
+.tab svg{width:34px;height:34px;transition:color var(--tween) ease,transform var(--tween) ease}
+.tab:hover{color:#d2d2d2;background:#191919}
+.tab.active{
+  color:#c6c6c6;background:var(--bg1);
+  box-shadow:inset 0 1px 0 #000,inset 0 -1px 0 #000,inset 1px 0 0 #000,inset 0 0 0 1px #282828;
+}
+.tab.active::before{
+  content:"";position:absolute;left:0;top:50%;transform:translateY(-50%);width:2px;height:38px;
+  background:linear-gradient(180deg,var(--accent),var(--accent2));box-shadow:0 0 8px rgba(153,196,39,.5);
+}
+
+/* ---------- pages layout ---------- */
+.pages{flex:1;position:relative;z-index:2}
+.page{
+  position:absolute;inset:0;display:none;
+  grid-template-columns:1fr 1fr;grid-template-rows:100%;gap:12px;
+  padding:19px 17px 19px 21px;overflow:hidden;
+}
+.page.active{display:grid;animation:pageIn .34s cubic-bezier(.2,.9,.25,1)}
+@keyframes pageIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes secIn{from{opacity:0;transform:translateY(16px) scale(.97);filter:blur(2px)}to{opacity:1;transform:none;filter:blur(0)}}
+.page.active .col > .section{animation:secIn .46s cubic-bezier(.2,.9,.25,1.08) both}
+.page.active .col > .section:nth-child(1){animation-delay:.03s}
+.page.active .col > .section:nth-child(2){animation-delay:.10s}
+.page.active .col > .section:nth-child(3){animation-delay:.17s}
+.page.active .col > .section:nth-child(4){animation-delay:.24s}
+.col{display:flex;flex-direction:column;gap:19px;min-width:0;height:100%;overflow-y:auto;overflow-x:hidden;padding:2px 1px 6px;scrollbar-width:thin;scrollbar-color:var(--scroll) transparent;scroll-behavior:smooth;overscroll-behavior:contain}
+.col > *{min-height:0}
+.col::-webkit-scrollbar{width:5px}
+.col::-webkit-scrollbar-thumb{background:var(--scroll);border-radius:3px}
+.col::-webkit-scrollbar-track{background:transparent}
+
+/* ---------- section ---------- */
+.section{
+  background:var(--bg0);border:1px solid #000;padding:1px;flex-shrink:0;position:relative;min-height:0;
+  transition:box-shadow var(--tween) ease;
+}
+.section.fill{flex:1 1 auto;min-height:130px;display:flex;flex-direction:column}
+.section.fixed{flex:0 0 auto}
+.sec-inline{background:var(--bg4);padding:1px;flex:1;display:flex;flex-direction:column;min-height:0}
+.sec-body{
+  background:var(--bg2);padding:16px 14px 12px;position:relative;flex:1;min-height:0;
+  display:flex;flex-direction:column;gap:10px;overflow-y:auto;overflow-x:hidden;
+  scroll-behavior:smooth;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:var(--scroll) transparent;
+}
+.sec-body::-webkit-scrollbar{width:5px}
+.sec-body::-webkit-scrollbar-thumb{background:var(--scroll);border-radius:3px}
+.sec-body::-webkit-scrollbar-track{background:transparent}
+.section.fixed .sec-body{overflow:visible}
+.sec-title{
+  position:absolute;top:-8px;left:9px;z-index:5;height:15px;display:flex;align-items:center;
+  padding:0 4px;font-size:var(--fs);font-weight:700;letter-spacing:.4px;color:var(--title);
+  cursor:pointer;gap:4px;
+}
+.sec-title::before{
+  content:"";position:absolute;left:0;right:0;top:50%;height:2px;transform:translateY(-50%);
+  background:linear-gradient(180deg,#1b1b1b,#161616);z-index:-1;
+}
+.sec-title .tick{position:absolute;left:4px;right:4px;bottom:0;height:2px;
+  background:linear-gradient(90deg,var(--accent),var(--accent2));opacity:0;transition:opacity var(--tween)}
+.section:hover .sec-title .tick{opacity:.9}
+.sec-grip{
+  position:absolute;right:2px;bottom:2px;width:6px;height:6px;z-index:6;cursor:nwse-resize;opacity:.75;
+  background:linear-gradient(135deg,transparent 55%,#3c3c3c 55%,#3c3c3c 72%,transparent 72%,transparent 82%,#4a4a4a 82%,#4a4a4a 100%);
+}
+.section:hover .sec-grip{filter:brightness(1.6)}
+
+/* ---------- rows & controls ---------- */
+.row{position:relative;min-height:8px;display:flex;align-items:center}
+.lbl{font-size:var(--fs);color:var(--title);letter-spacing:.2px}
+.lbl.left-pad{padding-left:20px}
+.risky{color:var(--risky) !important}
+
+/* toggle */
+.toggle{display:flex;align-items:center;cursor:pointer;min-height:15px;outline:none}
+.toggle .box{
+  width:13px;height:13px;min-width:13px;border-radius:1.5px;background:var(--bg0);position:relative;z-index:1;
+  box-shadow:inset 0 0 0 1px #000;
+}
+.toggle .box::after{
+  content:"";position:absolute;inset:1px;
+  background:linear-gradient(180deg,#545454,#4a4a4a);
+  transition:background var(--tween) ease, box-shadow var(--tween) ease;
+}
+.toggle .name{
+  font-size:var(--fs);color:var(--text);padding-left:14px;letter-spacing:.2px;
+  text-shadow:0 1px 1px rgba(0,0,0,.6);transition:color var(--tween);
+}
+.toggle:hover .name{color:#e2e2e2}
+.toggle.on .box::after{
+  background:linear-gradient(180deg,var(--accent),var(--accent2));
+  box-shadow:0 0 6px rgba(153,196,39,.35), inset 0 1px 0 rgba(255,255,255,.35);
+}
+.toggle .kb{margin-left:auto;font-size:calc(var(--fs) - 4px);color:#757575;letter-spacing:1px;padding-right:2px;min-width:18px;text-align:right}
+.toggle .kb:hover{color:#c6c6c6}
+.toggle .kb.listening,.kp.listening{color:var(--accent);animation:blink .7s steps(2,start) infinite}
+@keyframes blink{50%{opacity:.25}}
+
+/* child rows hidden by parent toggle */
+.collapse{transition:opacity var(--tween) ease,max-height var(--tween) ease;max-height:140px;overflow:hidden}
+.collapse.hidden{opacity:0;max-height:0;pointer-events:none}
+
+/* slider */
+.slider{position:relative;padding:0 19px 0 20px;height:20px;display:flex;flex-direction:column;justify-content:flex-end}
+.slider .sname{position:absolute;top:-3px;left:20px;font-size:var(--fs);color:var(--text);letter-spacing:.2px}
+.slider .sval{
+  position:absolute;top:-3px;right:0;font-size:var(--fs);font-weight:700;color:#c6c6c6;
+  font-variant-numeric:tabular-nums;text-shadow:0 1px 1px #000;
+}
+.slider .track{
+  position:relative;height:7px;background:var(--bg0);cursor:ew-resize;touch-action:none;
+  box-shadow:inset 0 0 0 1px #000;
+}
+.slider .back{position:absolute;inset:1px;background:linear-gradient(180deg,#515151,#444444)}
+.slider .fill{
+  position:absolute;top:1px;bottom:1px;left:1px;width:50%;pointer-events:none;
+  background:linear-gradient(180deg,var(--accent),var(--accent2));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.3);
+}
+.slider.disabled-state .fill{background:#3a3a3a;box-shadow:none}
+.slider.disabled-state .sval{color:#8d8d8d}
+
+/* dropdown */
+.dd{position:relative;padding:0 19px 0 20px;min-height:26px;z-index:40}
+.dd .dname{font-size:var(--fs);color:var(--text);padding-bottom:3px;letter-spacing:.2px}
+.dd .mbox{
+  position:relative;height:18px;background:var(--bg0);cursor:pointer;
+  box-shadow:inset 0 0 0 1px #000;display:flex;align-items:center;padding:0 6px;gap:6px;
+}
+.dd .mbox .inline{position:absolute;inset:1px;background:var(--bg3);pointer-events:none;border-top:1px solid rgba(255,255,255,.04)}
+.dd .mval{position:relative;font-size:calc(var(--fs) - 1px);color:#cfcfcf;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.dd .arrow{position:relative;width:9px;height:6px;flex:none;transition:transform var(--tween);color:#8f8f8f;display:flex;align-items:center;justify-content:center}
+.arrow svg{width:100%;height:100%;display:block}
+.dd.open .arrow{transform:rotate(180deg)}
+.dd-list{
+  position:absolute;left:20px;right:19px;top:100%;z-index:60;background:var(--bg0);padding:1px;
+  box-shadow:0 10px 26px rgba(0,0,0,.66), inset 0 0 0 1px #1c1c1c;display:none;
+}
+.dd.open .dd-list{display:block;animation:pageIn .18s ease}
+.dd-item{
+  position:relative;height:19px;display:flex;align-items:center;padding:0 8px;gap:8px;cursor:pointer;
+  background:var(--bg3);font-size:calc(var(--fs) - 1px);color:#cfcfcf;
+}
+.dd-item + .dd-item{margin-top:1px}
+.dd-item:hover{background:#1e1e1e}
+.dd-item.sel{color:var(--accent)}
+.dd-item .ck{width:9px;height:9px;border:1px solid #565656;flex:none;position:relative}
+.dd-item.sel .ck{background:var(--accent);border-color:var(--accent2);box-shadow:0 0 5px rgba(153,196,39,.4)}
+
+/* list box */
+.listbox{padding:0 19px 0 20px;flex:1;display:flex;flex-direction:column;min-height:0}
+.listbox .search{
+  height:17px;background:var(--bg0);border:none;outline:none;color:#d7d7d7;font-size:calc(var(--fs) - 1px);
+  padding:0 8px;width:100%;box-shadow:inset 0 0 0 1px #000;font-family:inherit;margin-bottom:6px;
+}
+.listbox .search:focus{box-shadow:inset 0 0 0 1px var(--accent2)}
+.listbox .search::placeholder{color:#5d5d5d}
+.listbox .lbody{background:var(--bg0);padding:1px;box-shadow:inset 0 0 0 1px #000}
+.listbox .llist{height:100%;overflow-y:auto;scroll-behavior:smooth;scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
+.listbox .llist::-webkit-scrollbar{width:5px}
+.listbox .llist::-webkit-scrollbar-thumb{background:var(--scroll)}
+.lrow{
+  height:20px;display:flex;align-items:center;gap:8px;padding:0 8px;cursor:pointer;
+  font-size:calc(var(--fs) - 1px);color:#d0d0d0;
+}
+.lrow:hover{background:#1f1f1f}
+.lrow.sel{color:var(--accent)}
+.lrow .avatar{
+  width:14px;height:14px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;
+  font-size:calc(var(--fs) - 5px);font-weight:700;color:#0c0c0c;
+}
+.lrow .dot{width:6px;height:6px;border-radius:50%;flex:none}
+.lrow .sub{margin-left:auto;font-size:calc(var(--fs) - 3px);color:#5f5f5f}
+.lrow.sel .sub{color:var(--accent2)}
+
+/* button */
+.gs-btn{
+  position:relative;height:25px;background:var(--bg0);border:none;box-shadow:inset 0 0 0 1px #000;
+  cursor:pointer;outline:none;margin:0 19px 0 20px;padding:0;
+}
+.gs-btn::before{content:"";position:absolute;inset:1px;background:#323232;transition:background var(--tween)}
+.gs-btn::after{
+  content:"";position:absolute;inset:2px;
+  background:linear-gradient(180deg,#272727,#232323);
+  transition:background var(--tween);
+}
+.gs-btn span{
+  position:relative;z-index:1;font-size:var(--fs);font-weight:700;color:#c6c6c6;letter-spacing:.3px;
+  text-shadow:0 1px 1px #000;transition:color var(--tween);
+}
+.gs-btn:hover::after{background:linear-gradient(180deg,#2d2d2d,#292929)}
+.gs-btn:hover span{color:#e8e8e8}
+.gs-btn:active::after{background:linear-gradient(180deg,#1d1d1d,#202020)}
+.gs-btn.confirm span{color:var(--risky)}
+
+/* color picker swatch */
+.swatch-row{display:flex;align-items:center;padding-left:20px;min-height:12px}
+.swatch{width:14px;height:14px;background:var(--bg0);box-shadow:inset 0 0 0 1px #000;cursor:pointer;position:relative;margin-left:auto;margin-right:19px}
+.swatch i{position:absolute;inset:1px;background:var(--accent)}
+
+/* keybind pill */
+.kp{
+  margin-left:auto;margin-right:19px;min-width:26px;height:13px;padding:0 5px;
+  background:#101010;box-shadow:inset 0 0 0 1px #2c2c2c;display:flex;align-items:center;justify-content:center;
+  font-size:calc(var(--fs) - 4px);letter-spacing:1px;color:#757575;cursor:pointer;
+}
+.kp:hover{color:#c6c6c6}
+.note-small{font-size:calc(var(--fs) - 2px);color:#5f5f5f;padding-left:20px;letter-spacing:.2px;line-height:1.5}
+
+/* subsection strip */
+.substrip{height:61px;background:var(--bg0);border:1px solid #000;padding:1px;flex-shrink:0;position:relative}
+.substrip-in{background:var(--bg3);height:100%;display:flex;align-items:center;padding:0 10px;gap:4px}
+.subico{
+  width:57px;height:57px;display:flex;align-items:center;justify-content:center;cursor:pointer;
+  background:transparent;border:none;outline:none;color:#5f5f5f;position:relative;transition:color var(--tween);
+}
+.subico svg{width:36px;height:36px}
+.subico:hover{color:#8a8a8a}
+.subico.active{color:#bcbcbc;background:var(--bg1);box-shadow:inset 0 0 0 1px #2a2a2a}
+.subico.active::after{content:"";position:absolute;left:8px;right:8px;bottom:2px;height:2px;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+
+/* weapon image dropdown */
+.weap-drop{position:relative;margin:0 19px 0 20px;height:30px;background:var(--bg0);box-shadow:inset 0 0 0 1px #000;display:flex;align-items:center;padding:0 8px;gap:10px;cursor:pointer;z-index:50}
+.weap-drop .inline{position:absolute;inset:1px;background:var(--bg3);pointer-events:none}
+.weap-drop > svg{position:relative;width:56px;height:20px;color:#bcbcbc;flex:none}
+.weap-drop .wname{position:relative;font-size:var(--fs);font-weight:600;color:#d0d0d0;flex:1}
+.weap-drop .arrow{position:relative;width:8px;height:5px;color:#8f8f8f}
+.weap-list{position:absolute;top:calc(100% + 2px);left:0;right:0;background:var(--bg0);padding:1px;box-shadow:0 12px 30px rgba(0,0,0,.7), inset 0 0 0 1px #1e1e1e;display:none;z-index:80}
+.weap-drop.open .weap-list{display:block;animation:pageIn .18s ease}
+.weap-item{position:relative;height:30px;background:var(--bg3);display:flex;align-items:center;gap:10px;padding:0 8px;cursor:pointer}
+.weap-item + .weap-item{margin-top:1px}
+.weap-item:hover{background:#1e1e1e}
+.weap-item.sel svg{color:var(--accent)}
+.weap-item.sel .wname{color:var(--accent)}
+.weap-item svg{width:56px;height:20px;color:#8f8f8f;flex:none}
+.weap-item .wname{font-size:calc(var(--fs) - 1px);color:#cfcfcf}
+
+/* color popover */
+#cpPop{
+  position:absolute;z-index:200;width:172px;background:var(--bg0);padding:1px;display:none;
+  box-shadow:0 14px 34px rgba(0,0,0,.75), inset 0 0 0 1px #1f1f1f;
+}
+#cpPop .cp-in{background:var(--bg3);padding:8px}
+#cpSV{position:relative;height:104px;cursor:crosshair;touch-action:none;background:linear-gradient(90deg,#fff,transparent),linear-gradient(0deg,#000,transparent),hsl(90 100% 50%)}
+#cpDot{position:absolute;width:8px;height:8px;border:1.5px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #000,0 1px 3px rgba(0,0,0,.7);transform:translate(-50%,-50%);pointer-events:none}
+#cpHue{position:relative;height:10px;margin-top:7px;cursor:ew-resize;touch-action:none;background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
+#cpHueDot{position:absolute;top:50%;width:6px;height:14px;border:1px solid #fff;background:rgba(0,0,0,.35);transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 0 1px #000}
+.cp-foot{display:flex;gap:6px;margin-top:8px;align-items:center}
+.cp-hex{flex:1;min-width:0;background:var(--bg0);box-shadow:inset 0 0 0 1px #000;color:#d7d7d7;border:none;outline:none;height:18px;font-size:calc(var(--fs) - 2px);padding:0 6px;font-family:"Source Sans Pro";letter-spacing:.5px}
+.cp-prev{width:22px;height:18px;background:var(--accent);box-shadow:inset 0 0 0 1px #000}
+
+/* window resize grip */
+.grip{
+  position:absolute;right:0;bottom:0;width:22px;height:22px;z-index:120;cursor:nwse-resize;opacity:.8;
+  background:linear-gradient(135deg,transparent 50%,#3c3c3c 50%,#3c3c3c 60%,transparent 60%,transparent 68%,#565656 68%,#565656 80%,transparent 80%,transparent 88%,#6a6a6a 88%);
+}
+.grip:hover{filter:brightness(1.7)}
+
+/* misc chrome */
+#hint{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:50;
+  font-size:calc(var(--fs) - 3px);letter-spacing:2px;text-transform:uppercase;color:#4c4c4c;
+  display:flex;gap:22px;align-items:center;pointer-events:none;white-space:nowrap;
+}
+#hint b{color:#8d8d8d}
+#hint i{font-style:normal;color:var(--accent2)}
+#unloaded{
+  position:fixed;inset:0;z-index:300;display:none;align-items:center;justify-content:center;flex-direction:column;gap:12px;
+  background:rgba(6,6,6,.55);backdrop-filter:blur(2px);cursor:pointer;
+}
+#unloaded .t1{font-family:"Zekton",monospace;font-size:26px;color:#d9d9d9;letter-spacing:6px}
+#unloaded .t1 b{color:var(--accent)}
+#unloaded .t2{font-size:calc(var(--fs) - 1px);letter-spacing:2px;color:#6d6d6d;text-transform:uppercase}
+#unloaded .t2 b{color:#a5a5a5}
+
+/* official gamesense icons (rbxassetid) rendered as imgs, svg fallback identical size */
+.tab svg,.tab img.tabicon{width:34px;height:34px;object-fit:contain}
+.tab img.tabicon{filter:grayscale(1) brightness(.55);transition:filter var(--tween) ease}
+.tab:hover img.tabicon{filter:grayscale(1) brightness(1.02)}
+.tab.active img.tabicon{filter:grayscale(1) brightness(1.38)}
+.tab.active{border-radius:5px}
+.subico img,.subico svg{width:36px;height:36px;object-fit:contain}
+.subico img{filter:grayscale(1) brightness(.58);transition:filter var(--tween) ease}
+.subico:hover img{filter:grayscale(1) brightness(.95)}
+.subico.active img{filter:grayscale(1) brightness(1.3)}
+.weap-item img.wicon,.weap-drop img.wicon{object-fit:contain;filter:grayscale(1) brightness(.75)}
+.weap-item.sel img.wicon,.weap-drop img.wicon{filter:grayscale(1) brightness(1.15)}
+.weap-item svg,.weap-drop svg{width:56px;height:20px}
+
+/* ---------- main column + tab header ---------- */
+.main-col{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;z-index:2}
+.pages{flex:1;position:relative;z-index:2;min-height:0}
+#pageHeader{
+  height:40px;flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;cursor:grab;touch-action:none;
+  padding:0 21px 0 21px;border-bottom:1px solid rgba(255,255,255,.032);
+  background:linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,0));
+  position:relative;z-index:3;
+}
+.ph-title{display:flex;align-items:center;gap:10px}
+.ph-bar{width:16px;height:2px;background:linear-gradient(90deg,var(--accent),var(--accent2));box-shadow:0 0 8px rgba(153,196,39,.45)}
+.ph-name{font-size:calc(var(--fs) + 1px);font-weight:700;letter-spacing:2.2px;color:#d4d4d4;text-transform:uppercase;text-shadow:0 1px 1px #000}
+body.dragging #pageHeader{cursor:grabbing}
+.ph-brand{font-family:"Zekton",monospace;font-size:calc(var(--fs) - 3px);letter-spacing:5px;color:#3f3f3f}
+.ph-brand b{color:#565656;font-weight:400}
+</style>
+</head>
+<body>
+
+<div id="backdrop"><div class="glow"></div><div class="bgmark">gamesense</div></div>
+
+<div id="watermark">game<b>sense</b>&nbsp;&nbsp;<span class="acc" id="wmFps">60</span><small>&nbsp;FPS</small>&nbsp;&nbsp;<span class="clock" id="wmClock">00:00:00</span></div>
+<div id="notes"></div>
+
+<div id="unloaded">
+  <div class="t1">game<b>sense</b></div>
+  <div class="t2">ui unloaded — press <b id="unloadedKey">INS</b> to reload</div>
+</div>
+
+<main id="stage">
+ <div id="winScale">
+  <div id="window">
+    <div class="chrome1"></div><div class="chrome2"></div><div class="chrome3"></div>
+    <div class="pattern"></div>
+    <div class="window-inner">
+      <aside class="sidebar" id="sidebar"></aside>
+      <div class="main-col">
+        <header id="pageHeader">
+          <div class="ph-title"><span class="ph-bar"></span><span class="ph-name" id="phName">Configs</span></div>
+          <div class="ph-brand">GAME<b>SENSE</b></div>
+        </header>
+        <section class="pages" id="pages"></section>
+      </div>
+    </div>
+    <div class="grip" id="grip" title="resize"></div>
+    <div id="cpPop">
+      <div class="cp-in">
+        <div id="cpSV"><div id="cpDot"></div></div>
+        <div id="cpHue"><div id="cpHueDot"></div></div>
+        <div class="cp-foot">
+          <input class="cp-hex" id="cpHex" spellcheck="false" value="#99C427">
+          <div class="cp-prev" id="cpPrev"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+ </div>
+</main>
+
+<div id="hint"><span><b id="hintKey">INS</b> — toggle ui</span><span><b>DRAG</b> — move window</span><span><i>■</i> accent is themeable in settings</span></div>
+<script>
+"use strict";
+/* gamesense — html preview of the roblox lua ui library
+   layout, palette and metrics taken from the source script */
+const $  = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => [...r.querySelectorAll(s)];
+const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
+
+/* icons (inline svg, stroke based) */
+const IC = {
+  rage:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a9 9 0 0 0-6 15.5c.7.6 1.2 1.5 1.3 2.5h9.4c.1-1 .6-1.9 1.3-2.5A9 9 0 0 0 12 2Z"/><circle cx="9.2" cy="11.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.8" cy="11.5" r="1.15" fill="currentColor" stroke="none"/><path d="M10.4 17v2M12 17v2M13.6 17v2"/></svg>',
+  antiaim:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 20 4"/><path d="M13 4h7v7"/><circle cx="7.5" cy="16.5" r="3"/></svg>',
+  aimbot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="6.4"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5"/></svg>',
+  visuals:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3.2"/></svg>',
+  settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5 5l2.1 2.1M16.9 16.9 19 19M19 5l-2.1 2.1M7.1 16.9 5 19"/></svg>',
+  weapons:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 10.2h11.6l1.5-1.7h3.4l.9 1.7h2.1v3.4h-3l-1 2.3h-2.6l-.6-2.3h-4.2l-1.3 3.2H6.6l1.1-3.2H2v-3.4Z"/></svg>',
+  players:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-4 4.2-6 7.5-6s6.1 2 7.5 6"/></svg>',
+  configs:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>',
+  lua:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4.5 4L8 16M16 8l4.5 4L16 16M13.5 6l-3 12"/></svg>',
+  arrow:  '<svg viewBox="0 0 10 6" fill="currentColor"><path d="M0 0h10L5 6z"/></svg>',
+  hitbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3.5" y="3.5" width="17" height="17" rx="1.5"/><circle cx="12" cy="12" r="4.2"/><path d="M12 1.8v3.4M12 18.8v3.4M1.8 12h3.4M18.8 12h3.4"/></svg>',
+  world:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 17.5 9 8l4.5 5.6 3-4L21.5 17.5Z"/><path d="M2.5 20.5h19"/></svg>',
+  sound:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h4l5 4.5v-14L8 9.5H4Z"/><path d="M16.5 9a4 4 0 0 1 0 6"/></svg>'
+};
+/* if a rbxassetid fails to load (asset private / offline), swap in the inline glyph */
+window.iconFallback = function(img){ img.outerHTML = IC[img.dataset.icon] || IC.rage; };
+
+/* component factories */
+let uid = 0;
+const nid = p => p + (++uid);
+
+function toggleHTML(name, {on=false, risky=false, kb=null}={}){
+  return `<div class="toggle ${on?'on':''}" tabindex="0" role="checkbox" aria-checked="${on}">
+    <div class="box"></div>
+    <div class="name ${risky?'risky':''}">${name}</div>
+    ${kb?`<div class="kb" data-key="${kb}">${kb}</div>`:''}
+  </div>`;
+}
+function sliderHTML({name='', min=0, max=100, value=50, decimals=0, ending='', disabled=null, risky=false}){
+  const id = nid('sl');
+  return `<div class="slider" id="${id}" data-min="${min}" data-max="${max}" data-dec="${decimals}" data-ending="${ending}" data-disable="${disabled?disabled.join('|'):''}">
+    ${name?`<div class="sname ${risky?'risky':''}">${name}</div>`:''}
+    <div class="sval">${value}${ending}</div>
+    <div class="track"><div class="back"></div><div class="fill" style="width:${(value-min)/(max-min)*100}%"></div></div>
+  </div>`;
+}
+function dropdownHTML({name, items, sel=0, multi=false, risky=false}){
+  const id = nid('dd');
+  const selText = multi ? items.filter((_,i)=>i<=sel).join(', ') : items[sel];
+  return `<div class="dd" id="${id}" data-multi="${multi?1:0}">
+    ${name?`<div class="dname ${risky?'risky':''}">${name}</div>`:''}
+    <div class="mbox"><div class="inline"></div><div class="mval">${selText}</div><div class="arrow">${IC.arrow}</div></div>
+    <div class="dd-list">${items.map((t,i)=>`<div class="dd-item ${multi ? (i<=sel?'sel':'') : (i===sel?'sel':'')}" data-i="${i}">${multi?'<span class="ck"></span>':''}<span>${t}</span></div>`).join('')}</div>
+  </div>`;
+}
+function buttonHTML(label, {confirm=false, id=null}={}){
+  return `<button class="gs-btn ${confirm?'confirm':''}" ${id?`id="${id}"`:''}><span>${label}</span></button>`;
+}
+function listHTML({rows, height=150, searchable=true, id=null}){
+  return `<div class="listbox" ${id?`id="${id}"`:''}>
+    ${searchable?'<input class="search" placeholder="filter..." spellcheck="false">':''}
+    <div class="lbody" style="height:${height}px"><div class="llist">${rows.join('')}</div></div>
+  </div>`;
+}
+function sectionHTML({name='', fill=false, fixedH=null, inner='', grip=true}){
+  const style = fixedH?`style="height:${fixedH}px;flex:0 0 auto"`:'';
+  return `<div class="section ${fill?'fill':'fixed'}" ${style}>
+    <div class="sec-inline"><div class="sec-body">${inner}</div></div>
+    ${name?`<div class="sec-title"><span>${name}</span><span class="tick"></span></div>`:''}
+    ${grip?'<div class="sec-grip"></div>':''}
+  </div>`;
+}
+function keybindHTML(label, key, {risky=false}={}){
+  return `<div class="row" style="min-height:10px"><div class="lbl left-pad ${risky?'risky':''}">${label}</div><div class="kp" data-key="${key}">${key}</div></div>`;
+}
+function colorRowHTML(label, hex){
+  return `<div class="swatch-row"><div class="lbl left-pad">${label}</div><div class="swatch" data-hex="${hex}"><i style="background:${hex}"></i></div></div>`;
+}
+const avatar = (n,c) => `<span class="avatar" style="background:${c}">${n.split(/[\s._-]+/).map(w=>w[0]||'').slice(0,2).join('').toUpperCase()}</span>`;
+const players = [
+  ['xVynz','#99c427'],['Spectre_PH','#4aa8e0'],['mira.exe','#e04ac0'],['RushBKids','#e0a03c'],
+  ['quietstorm','#a06ce0'],['Frostie','#5ad0c8'],['dogefather','#d0d06a'],['NoScopeNina','#e06a6a']
+];
+const pages = {
+  combat: `
+    <div class="col">
+      ${sectionHTML({name:'Weapon', fixedH:88, inner:`
+        <div class="weap-drop" id="weapDrop">
+          <div class="inline"></div>
+          <img class="wicon" data-icon="weapons" src="https://www.roblox.com/asset/?id=18657040454" alt="" width="56" height="20" onerror="iconFallback(this)">
+          <div class="wname">Global</div>
+          <div class="arrow">${IC.arrow}</div>
+          <div class="weap-list">
+            <div class="weap-item sel" data-name="Global" data-asset="18657040454" data-icon="weapons"><img class="wicon" data-icon="weapons" src="https://www.roblox.com/asset/?id=18657040454" alt="" width="56" height="20" onerror="iconFallback(this)"><span class="wname">Global</span></div>
+            <div class="weap-item" data-name="Double Barrel SG" data-asset="18205706952" data-icon="sniper"><img class="wicon" data-icon="sniper" src="https://www.roblox.com/asset/?id=18205706952" alt="" width="56" height="20" onerror="iconFallback(this)"><span class="wname">Double Barrel SG</span></div>
+            <div class="weap-item" data-name="Revolver" data-asset="18205704829" data-icon="smg"><img class="wicon" data-icon="smg" src="https://www.roblox.com/asset/?id=18205704829" alt="" width="56" height="20" onerror="iconFallback(this)"><span class="wname">Revolver</span></div>
+            <div class="weap-item" data-name="LMG" data-asset="18205822505" data-icon="lmg"><img class="wicon" data-icon="lmg" src="https://www.roblox.com/asset/?id=18205822505" alt="" width="56" height="20" onerror="iconFallback(this)"><span class="wname">LMG</span></div>
+          </div>
+        </div>`})}
+      ${sectionHTML({name:'Aimbot', fill:true, inner:`
+        ${toggleHTML('Aimbot', {on:true, kb:'M1'})}
+        ${sliderHTML({name:'FOV', min:0, max:11, value:5, decimals:1, ending:'°', disabled:['Disabled',0,11]})}
+        ${dropdownHTML({name:'Aim mode', items:['Hold','Toggle','Smooth'], sel:0})}
+        ${toggleHTML('Visible only', {on:true})}
+        ${sliderHTML({name:'Smoothness', min:0, max:100, value:0, ending:'%'})}
+        ${toggleHTML('Backtrack', {on:true})}
+        ${sliderHTML({name:'Backtrack ms', min:0, max:200, value:150, ending:'ms'})}
+      `})}
+    </div>
+    <div class="col">
+      ${sectionHTML({name:'Rage', fill:true, inner:`
+        ${toggleHTML('Enable rage', {on:true})}
+        ${colorRowHTML('Hitbox color', '#99c427')}
+        ${toggleHTML('Autowall', {risky:true})}
+        ${toggleHTML('Auto-fire', {on:true, kb:'Q'})}
+        <div class="collapse" id="rageNest">
+          ${sliderHTML({name:'Hit chance', min:0, max:100, value:35, ending:'%'})}
+          ${dropdownHTML({items:['Body','Head','Neck','Pelvis'], sel:1})}
+          ${buttonHTML('Force safe point', {confirm:true, id:'btnConfirm'})}
+        </div>
+        ${dropdownHTML({name:'Damage override', items:['Safe point','Lethal','Any hit','Head only'], sel:0})}
+        ${dropdownHTML({name:'Multi-point distribution', items:['spread','adaptive','closest','random'], sel:1, multi:true})}
+      `})}
+      ${sectionHTML({name:'Anti-aim', fill:false, inner:`
+        ${toggleHTML('Anti-aim', {on:true, kb:'X'})}
+        ${dropdownHTML({name:'Yaw mode', items:['Backward','Jitter','Spin','Switch','Random'], sel:1})}
+        ${dropdownHTML({name:'Pitch mode', items:['Down','Up','Zero','Custom'], sel:0})}
+        ${sliderHTML({name:'Desync amount', min:0, max:58, value:58, ending:'°'})}
+      `})}
+      ${sectionHTML({name:'Accuracy', fill:false, inner:`
+        ${toggleHTML('No recoil', {on:true})}
+        ${toggleHTML('No spread')}
+      `})}
+    </div>`,
+
+  esp: `
+    <div class="col">
+      ${sectionHTML({name:'Player ESP', fill:true, inner:`
+        ${toggleHTML('Enable ESP', {on:true})}
+        ${toggleHTML('Box', {on:true})}
+        ${toggleHTML('Name', {on:true})}
+        ${toggleHTML('Health bar', {on:true})}
+        ${toggleHTML('Distance')}
+        ${toggleHTML('Skeleton', {on:true})}
+        ${toggleHTML('Weapon name')}
+      `})}
+      ${sectionHTML({name:'Hitboxes', fill:false, inner:`
+        ${toggleHTML('Show hitboxes', {on:true})}
+        ${toggleHTML('Head hitbox', {on:true})}
+        ${toggleHTML('Nearest only')}
+        ${sliderHTML({name:'Opacity', min:0, max:100, value:80, ending:'%'})}
+      `})}
+    </div>
+    <div class="col">
+      ${sectionHTML({name:'Chams', fill:false, inner:`
+        ${toggleHTML('Chams', {on:true})}
+        ${toggleHTML('Wireframe', {on:true})}
+        ${toggleHTML('Fill', {on:true})}
+        ${dropdownHTML({name:'Material', items:['Flat','Metallic','Fresnel','X-ray'], sel:0})}
+      `})}
+      ${sectionHTML({name:'Colors', fill:false, inner:`
+        ${colorRowHTML('Box color', '#99c427')}
+        ${colorRowHTML('Chams color', '#99c427')}
+        ${colorRowHTML('Skeleton color', '#d0d0d0')}
+      `})}
+      ${sectionHTML({name:'Audio', fill:true, inner:`
+        ${toggleHTML('Hit marker sound', {on:true})}
+        ${toggleHTML('Headshot ping', {on:true})}
+        ${toggleHTML('Backtrack warp sound')}
+        ${sliderHTML({name:'Max distance', min:50, max:2000, value:800, ending:'u'})}
+      `})}
+    </div>`,
+
+  world: `
+    <div class="col">
+      ${sectionHTML({name:'World', fill:true, inner:`
+        ${toggleHTML('No smoke', {on:true})}
+        ${toggleHTML('No flash')}
+        ${toggleHTML('No molotov')}
+        ${toggleHTML('No fire')}
+        ${toggleHTML('No shadows')}
+        ${toggleHTML('Brighter map', {on:true})}
+        ${sliderHTML({name:'Brightness', min:0, max:100, value:60, ending:'%'})}
+      `})}
+    </div>
+    <div class="col">
+      ${sectionHTML({name:'Effects', fill:false, inner:`
+        ${toggleHTML('Tracers')}
+        ${colorRowHTML('Tracer color', '#99c427')}
+        ${toggleHTML('Impact sparks', {on:true})}
+        ${toggleHTML('Shell casings', {on:true})}
+        ${toggleHTML('Muzzle flash')}
+      `})}
+      ${sectionHTML({name:'View', fill:true, inner:`
+        ${toggleHTML('Viewmodel FOV')}
+        ${sliderHTML({name:'Field of view', min:0, max:120, value:90, ending:'°'})}
+        ${toggleHTML('Viewmodel offset', {on:true})}
+        ${sliderHTML({name:'Offset X', min:-10, max:10, value:2})}
+        ${sliderHTML({name:'Offset Y', min:-10, max:10, value:0})}
+      `})}
+    </div>`,
+
+  misc: `
+    <div class="col">
+      ${sectionHTML({name:'Exploits', fill:true, inner:`
+        ${toggleHTML('Edge glitch', {risky:true})}
+        ${toggleHTML('Roll exploit', {risky:true})}
+        ${toggleHTML('Fake lag', {risky:true})}
+        ${sliderHTML({name:'Fake lag strength', min:5, max:150, value:40, ending:'ms'})}
+        ${toggleHTML('Silent aim', {risky:true})}
+        ${toggleHTML('Team aim', {risky:true})}
+        ${toggleHTML('Ignore dormant', {on:true})}
+      `})}
+    </div>
+    <div class="col">
+      ${sectionHTML({name:'Skins', fill:false, inner:`
+        ${toggleHTML('Force viewmodel skins', {on:true})}
+        ${toggleHTML('Force world skins', {on:true})}
+        ${toggleHTML('Force knife skin', {risky:true})}
+        ${dropdownHTML({name:'Knife', items:['Karambit','Butterfly','M9 Bayonet','Skeleton'], sel:0})}
+        ${sliderHTML({name:'Wear', min:0, max:100, value:2, ending:'%'})}
+      `})}
+      ${sectionHTML({name:'Misc', fill:true, inner:`
+        ${toggleHTML('Third person')}
+        ${toggleHTML('Fast stop', {on:true})}
+        ${toggleHTML('Anti-AFK', {on:true})}
+        ${toggleHTML('Auto strafe')}
+        <div class="note-small">Exploits marked in khaki may degrade account safety.</div>
+      `})}
+    </div>`,
+
+  settings: `
+    <div class="col">
+      ${sectionHTML({name:'Settings', fill:true, inner:`
+        <div class="row" style="min-height:10px"><div class="lbl left-pad">Menu key</div><div class="kp" id="menuKeyBind" data-key="Insert">INS</div></div>
+        ${colorRowHTML('Menu color', '#99c427')}
+        ${sliderHTML({name:'Text size', min:10, max:18, value:13, ending:'px'})}
+        ${sliderHTML({name:'Menu animation speed', min:0, max:150, value:100, ending:'%', disabled:['Off',0,150]})}
+        ${toggleHTML('Pattern background', {on:true})}
+        ${toggleHTML('Scroll shadows', {on:true})}
+        ${buttonHTML('Unload', {id:'btnUnload'})}
+        ${buttonHTML('Disable all', {id:'btnDisableAll'})}
+      `})}
+    </div>
+    <div class="col">
+      ${sectionHTML({name:'Configs', fill:true, inner:`
+        ${listHTML({id:'cfgList', searchable:false, rows:[
+          `<div class="lrow sel"><span class="dot" style="background:var(--accent)"></span>default<span class="sub">14 flags</span></div>`,
+          `<div class="lrow"><span class="dot" style="background:#4aa8e0"></span>sniper<span class="sub">11 flags</span></div>`,
+          `<div class="lrow"><span class="dot" style="background:#e04ac0"></span>rush b<span class="sub">16 flags</span></div>`
+        ], height:118})}
+        ${buttonHTML('Update config', {id:'btnCfgUpdate'})}
+        ${buttonHTML('Load config', {id:'btnCfgLoad'})}
+        <input class="search" id="cfgName" placeholder="config name..." spellcheck="false" style="height:19px;background:var(--bg0);border:none;outline:none;color:#d7d7d7;font-size:12px;padding:0 8px;box-shadow:inset 0 0 0 1px #000;font-family:inherit;margin:0 19px 0 20px;width:auto">
+        ${buttonHTML('Create config', {id:'btnCfgCreate'})}
+        ${buttonHTML('Refresh list', {id:'btnCfgRefresh'})}
+        <div class="note-small">Update overwrites the selected config. Create saves the current flags under a new name.</div>
+      `})}
+    </div>`,
+
+  players: `
+    <div class="col">
+      ${sectionHTML({name:'Players', fill:true, inner:`
+        ${listHTML({rows:players.map(([n,c],i)=>`<div class="lrow ${i===0?'sel':''}">${avatar(n,c)}${n}<span class="sub">${['CT','T','CT','T','CT','T','CT','T'][i]}</span></div>`), height:236})}
+        ${buttonHTML('View player', {id:'btnViewPlayer'})}
+      `})}
+    </div>
+    <div class="col">
+      ${sectionHTML({name:'Adjustments', fill:true, inner:`
+        ${toggleHTML('Whitelisted')}
+        ${toggleHTML('Ignore teammates', {on:true})}
+        ${toggleHTML('Box ESP on select')}
+        ${toggleHTML('Chams on select')}
+        <div class="note-small">Selection drives the spectate &amp; ESP override list.</div>
+      `})}
+    </div>`,
+};
+const RBLX = id => `https://www.roblox.com/asset/?id=${id}`;
+const TABS = [
+  {id:'combat',  name:'Combat',        asset:18248771514, fb:'rage'},
+  {id:'esp',     name:'ESP',           asset:15453344494, fb:'visuals'},
+  {id:'world',   name:'World Visuals', asset:18334626899, fb:'world'},
+  {id:'misc',    name:'Misc/Exploits', asset:15453313321, fb:'antiaim'},
+  {id:'settings',name:'Settings',      asset:15453349637, fb:'settings'},
+  {id:'players', name:'Players',       asset:15453359751, fb:'players'},
+];
+$('#sidebar').innerHTML = TABS.map(t =>
+  `<button class="tab" data-tab="${t.id}" title="${t.name}" aria-label="${t.name}"><img class="tabicon" data-icon="${t.fb}" src="${RBLX(t.asset)}" alt="" width="34" height="34" onerror="iconFallback(this)"></button>`
+).join('');
+$('#pages').innerHTML = TABS.map(t => `<div class="page" data-page="${t.id}">${pages[t.id]}</div>`).join('');
+
+function wireControls(root){
+  /* toggles */
+  $$('.toggle', root).forEach(t => {
+    if (t._wired) return; t._wired = true;
+    const fire = () => {
+      const on = t.classList.toggle('on');
+      t.setAttribute('aria-checked', on);
+      const targetId = t.dataset.collapse;
+      if (targetId) { const el = document.getElementById(targetId); if (el) el.classList.toggle('hidden', !on); }
+    };
+    t.addEventListener('click', e => { if (e.target.closest('.kb')) return; fire(); });
+    t.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); fire(); } });
+  });
+
+  /* sliders */
+  $$('.slider', root).forEach(s => {
+    if (s._wired) return; s._wired = true;
+    const track = $('.track', s), fill = $('.fill', s), val = $('.sval', s);
+    const min = +s.dataset.min, max = +s.dataset.max, dec = +s.dataset.dec, ending = s.dataset.ending;
+    const dis = s.dataset.disable ? s.dataset.disable.split('|') : null;
+    let value = parseFloat(val.textContent) || min;
+    const render = () => {
+      fill.style.width = ((value - min) / (max - min) * 100) + '%';
+      let label;
+      if (dis && (value <= +dis[1] || value >= +dis[2])) { label = dis[0]; s.classList.add('disabled-state'); }
+      else { label = value.toFixed(dec) + ending; s.classList.remove('disabled-state'); }
+      val.textContent = label;
+      s.dataset.value = value;
+      s.dispatchEvent(new CustomEvent('slider:change', {detail:{value}}));
+    };
+    const fromEvent = e => {
+      const r = track.getBoundingClientRect();
+      const x = clamp((e.clientX - r.left) / r.width, 0, 1);
+      const raw = min + x * (max - min);
+      value = dec ? +raw.toFixed(dec) : Math.round(raw);
+      render();
+    };
+    track.addEventListener('pointerdown', e => {
+      e.preventDefault(); fromEvent(e);
+      const mv = ev => fromEvent(ev);
+      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    });
+    render();
+  });
+
+  /* dropdowns */
+  $$('.dd', root).forEach(dd => {
+    if (dd._wired) return; dd._wired = true;
+    const box = $('.mbox', dd), val = $('.mval', dd), multi = dd.dataset.multi === '1';
+    const items = $$('.dd-item', dd);
+    box.addEventListener('click', e => {
+      e.stopPropagation();
+      $$('.dd.open').forEach(o => { if (o !== dd) o.classList.remove('open'); });
+      dd.classList.toggle('open');
+    });
+    items.forEach(item => item.addEventListener('click', e => {
+      e.stopPropagation();
+      if (multi) {
+        item.classList.toggle('sel');
+        const sel = items.filter(i => i.classList.contains('sel')).map(i => i.textContent.trim());
+        val.textContent = sel.length ? sel.join(', ') : 'None';
+      } else {
+        items.forEach(i => i.classList.toggle('sel', i === item));
+        val.textContent = item.textContent.trim();
+        dd.classList.remove('open');
+      }
+    }));
+  });
+
+  /* lists: select + filter */
+  $$('.listbox', root).forEach(lb => {
+    if (lb._wired) return; lb._wired = true;
+    const search = $('.search', lb), rows = $$('.lrow', lb);
+    rows.forEach(r => r.addEventListener('click', () => rows.forEach(x => x.classList.toggle('sel', x === r))));
+    if (search) search.addEventListener('input', () => {
+      const q = search.value.trim().toLowerCase();
+      rows.forEach(r => r.style.display = r.textContent.toLowerCase().includes(q) ? '' : 'none');
+    });
+  });
+
+  /* keybind pills */
+  $$('.kp', root).forEach(kp => {
+    if (kp.id === 'menuKeyBind') return;
+    if (kp._wired) return; kp._wired = true;
+    kp.addEventListener('click', e => {
+      e.stopPropagation();
+      kp.classList.add('listening'); kp.textContent = '...';
+      const onKey = ev => {
+        ev.preventDefault(); ev.stopPropagation();
+        let name;
+        if (ev.key === 'Escape') name = '[-]';
+        else if (ev.key === ' ') name = 'SPACE';
+        else name = ev.key.replace('Arrow','').toUpperCase().slice(0,6);
+        kp.textContent = name; kp.dataset.key = name;
+        kp.classList.remove('listening');
+        window.removeEventListener('keydown', onKey, true);
+      };
+      window.addEventListener('keydown', onKey, true);
+    });
+  });
+}
+
+wireControls(document);
+
+/* rage: auto-fire toggle controls the nested group */
+(function(){
+  const ragePage = $('[data-page="combat"]');
+  const nest = document.getElementById('rageNest');
+  const autoFire = $$('.toggle', ragePage).find(t => $('.name', t) && $('.name', t).textContent === 'Auto-fire');
+  if (autoFire && nest) {
+    autoFire.dataset.collapse = 'rageNest';
+  }
+})();
+
+/* weapon dropdown */
+(function(){
+  const wd = document.getElementById('weapDrop'); if (!wd) return;
+  wd.addEventListener('click', e => {
+    if (e.target.closest('.weap-item')) return;
+    e.stopPropagation();
+    wd.classList.toggle('open');
+  });
+  $$('.weap-item', wd).forEach(item => item.addEventListener('click', e => {
+    e.stopPropagation();
+    wd.querySelector('.wname').textContent = item.dataset.name;
+    const mi = wd.querySelector(':scope > img');
+    if (mi) { mi.src = RBLX(item.dataset.asset); mi.dataset.icon = item.dataset.icon; }
+    $$('.weap-item', wd).forEach(i => i.classList.toggle('sel', i === item));
+    wd.classList.remove('open');
+  }));
+})();
+
+/* section titles collapse */
+$$('.sec-title').forEach(t => t.addEventListener('click', () => {
+  const inline = t.parentElement.querySelector('.sec-inline');
+  inline.style.display = inline.style.display === 'none' ? '' : 'none';
+}));
+
+/* tabs — source uses Window:SetTab(8) */
+const DEFAULT_TAB = 'combat';
+function activateTab(id){
+  const tab = TABS.find(t => t.id === id);
+  $$('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
+  $$('.page').forEach(p => p.classList.toggle('active', p.dataset.page === id));
+  const ph = document.getElementById('phName');
+  if (ph && tab) ph.textContent = tab.name;
+}
+$('#sidebar').addEventListener('click', e => {
+  const b = e.target.closest('.tab'); if (b) activateTab(b.dataset.tab);
+});
+activateTab(DEFAULT_TAB);
+
+/* outside click closes floating layers */
+document.addEventListener('click', () => {
+  $$('.dd.open').forEach(d => d.classList.remove('open'));
+  const wd = document.getElementById('weapDrop'); if (wd) wd.classList.remove('open');
+});
+
+/* watermark: fps + clock */
+(function(){
+  const fpsEl = document.getElementById('wmFps'), clk = document.getElementById('wmClock');
+  let frames = 0, last = performance.now();
+  function tick(now){
+    frames++;
+    const acc = now - last;
+    if (acc >= 500) { fpsEl.textContent = Math.max(1, Math.round(frames * 1000 / acc)); frames = 0; last = now; }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+  const pad = n => String(n).padStart(2,'0');
+  const upd = () => { const d = new Date(); clk.textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+  upd(); setInterval(upd, 1000);
+})();
+
+/* notifications */
+const notesBox = document.getElementById('notes');
+function notify(html, delay=3000){
+  const el = document.createElement('div');
+  el.className = 'note';
+  el.innerHTML = html;
+  notesBox.appendChild(el);
+  setTimeout(() => { el.classList.add('leaving'); setTimeout(() => el.remove(), 320); }, delay);
+}
+setTimeout(() => notify('<b>gamesense</b>&nbsp; ui preview loaded — press <b>INS</b> to hide', 4200), 450);
+setTimeout(() => notify('hit <b>awesomegamer5</b> in the <b>head</b> for <b>100</b> damage (0 health remaining)', 3300), 1250);
+setTimeout(() => notify('config <b>default</b> loaded (14 flags)', 2600), 2150);
+
+/* buttons */
+const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
+on('btnDisableAll', () => {
+  $$('.toggle.on').forEach(t => { t.classList.remove('on'); t.setAttribute('aria-checked','false'); });
+  notify('all flags set to <b>false</b>', 2200);
+});
+on('btnUnload', () => {
+  document.getElementById('window').classList.add('faded');
+  document.getElementById('unloaded').style.display = 'flex';
+});
+on('btnViewPlayer', () => {
+  const sel = $('[data-page="players"] .lrow.sel');
+  notify(`viewing player <b>${sel ? sel.textContent.trim().split(/\s{2,}/)[0] : 'unknown'}</b>`, 2400);
+});
+on('btnApplySkin', () => {
+  const sel = $('[data-page="weapons"] .lrow.sel');
+  notify(`applied skin <b>${sel ? sel.textContent.trim().split(/\s{2,}/)[0] : 'skin'}</b>`, 2200);
+});
+const cfgSelName = () => { const s = $('#cfgList .lrow.sel'); return s ? s.childNodes[1].textContent.trim() : 'default'; };
+on('btnCfgLoad',   () => notify(`config <b>${cfgSelName()}</b> loaded`, 2400));
+on('btnCfgUpdate', () => notify(`config <b>${cfgSelName()}</b> updated`, 2400));
+on('btnCfgRefresh',() => notify('config list refreshed', 1600));
+on('btnCfgCreate', () => {
+  const input = document.getElementById('cfgName');
+  const name = input.value.trim();
+  if (!name) { notify('enter a config name first', 2000); return; }
+  const list = $('#cfgList .llist');
+  const row = document.createElement('div');
+  row.className = 'lrow';
+  row.innerHTML = `<span class="dot" style="background:var(--accent)"></span><span>${name}</span><span class="sub">new</span>`;
+  row.addEventListener('click', () => $$('.lrow', list).forEach(x => x.classList.toggle('sel', x === row)));
+  list.appendChild(row);
+  input.value = '';
+  notify(`config <b>${name}</b> created`, 2400);
+});
+on('btnLuaLoad',  () => notify('script <b>auto-farm</b> loaded', 2200));
+on('btnLuaUnload',() => notify('scripts unloaded', 1800));
+on('btnLuaRefresh',() => notify('lua list refreshed', 1600));
+on('btnLuaExec',  () => notify('executed in <b>0.42s</b> — 3 notifications queued', 2400));
+
+/* confirmation button ("are you sure?" flow from the source) */
+(function(){
+  const btn = document.getElementById('btnConfirm'); if (!btn) return;
+  const span = btn.querySelector('span');
+  let armed = false, timer = null, countdown = 3;
+  btn.addEventListener('click', () => {
+    if (!armed) {
+      armed = true; countdown = 3; btn.classList.add('confirm');
+      span.textContent = `Are you sure? (${countdown})`;
+      timer = setInterval(() => {
+        countdown--;
+        if (countdown <= 0) { clearInterval(timer); armed = false; btn.classList.remove('confirm'); span.textContent = 'Force safe point'; }
+        else span.textContent = `Are you sure? (${countdown})`;
+      }, 1000);
+    } else {
+      clearInterval(timer); armed = false; btn.classList.remove('confirm');
+      span.textContent = 'Force safe point';
+      notify('safe point <b>forced</b>', 2000);
+    }
+  });
+})();
+
+/* menu animation speed → live tween duration */
+(function(){
+  const anim = $$('.slider').find(s => { const n = $('.sname', s); return n && n.textContent === 'Menu animation speed'; });
+  if (anim) anim.addEventListener('slider:change', e => {
+    const v = e.detail.value;
+    const ms = (v === 0 || v === 150) ? 0 : Math.round((0.8 + ((v - 1) * (0.1 - 0.8)) / 149) * 1000);
+    document.documentElement.style.setProperty('--tween', ms + 'ms');
+  });
+  const fontSize = $$('.slider').find(s => { const n = $('.sname', s); return n && n.textContent === 'Text size'; });
+  if (fontSize) fontSize.addEventListener('slider:change', e => {
+    document.documentElement.style.setProperty('--fs', e.detail.value + 'px');
+  });
+})();
+
+/* color picker popover */
+(function(){
+  const pop = document.getElementById('cpPop');
+  const sv = document.getElementById('cpSV'), dot = document.getElementById('cpDot');
+  const hueEl = document.getElementById('cpHue'), hueDot = document.getElementById('cpHueDot');
+  const hexIn = document.getElementById('cpHex'), prev = document.getElementById('cpPrev');
+  let h = 81, s = 0.78, v = 0.77, currentSwatch = null;
+
+  const hsv2rgb = (h,s,v) => {
+    const c = v*s, x = c*(1-Math.abs((h/60)%2-1)), m = v-c;
+    let r,g,b;
+    if (h<60){r=c;g=x;b=0}else if(h<120){r=x;g=c;b=0}else if(h<180){r=0;g=c;b=x}
+    else if(h<240){r=0;g=x;b=c}else if(h<300){r=x;g=0;b=c}else{r=c;g=0;b=x}
+    return [Math.round((r+m)*255),Math.round((g+m)*255),Math.round((b+m)*255)];
+  };
+  const rgb2hex = (r,g,b) => '#' + [r,g,b].map(n=>clamp(n,0,255).toString(16).padStart(2,'0')).join('').toUpperCase();
+  const hex2rgb = hex => { const m = hex.replace('#',''); const n = parseInt(m.length===3 ? m.split('').map(c=>c+c).join('') : m, 16); return [(n>>16)&255,(n>>8)&255,n&255]; };
+  const rgb2hsv = (r,g,b) => {
+    r/=255;g/=255;b/=255;
+    const max=Math.max(r,g,b),min=Math.min(r,g,b),d=max-min;
+    let hh=0;
+    if(d){ if(max===r) hh=((g-b)/d)%6; else if(max===g) hh=(b-r)/d+2; else hh=(r-g)/d+4; hh*=60; if(hh<0)hh+=360; }
+    return [hh, max ? d/max : 0, max];
+  };
+
+  const apply = (updateHex=true) => {
+    const [r,g,b] = hsv2rgb(h,s,v);
+    const hex = rgb2hex(r,g,b);
+    const hex2 = rgb2hex(r-12,g-12,b-12);
+    const root = document.documentElement.style;
+    root.setProperty('--accent', hex);
+    root.setProperty('--accent2', hex2);
+    sv.style.background = `linear-gradient(90deg,#fff,transparent),linear-gradient(0deg,#000,transparent),hsl(${h} 100% 50%)`;
+    dot.style.left = (s*100)+'%'; dot.style.top = ((1-v)*100)+'%';
+    hueDot.style.left = (h/360*100)+'%';
+    prev.style.background = hex;
+    if (updateHex) hexIn.value = hex;
+    if (currentSwatch) currentSwatch.querySelector('i').style.background = hex;
+  };
+
+  const dragify = (el, fn) => {
+    const handler = e => {
+      const r = el.getBoundingClientRect();
+      const x = clamp((e.clientX - r.left)/r.width, 0, 1);
+      const y = clamp((e.clientY - r.top)/r.height, 0, 1);
+      fn(x,y);
+    };
+    el.addEventListener('pointerdown', e => {
+      e.preventDefault(); handler(e);
+      const mv = ev => handler(ev);
+      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    });
+  };
+  dragify(sv, (x,y) => { s = x; v = 1 - y; apply(); });
+  dragify(hueEl, x => { h = x * 360; apply(); });
+  hexIn.addEventListener('change', () => {
+    const m = hexIn.value.trim().match(/^#?([0-9a-f]{6}|[0-9a-f]{3})$/i);
+    if (!m) { apply(); return; }
+    const [r,g,b] = hex2rgb(m[1]); [h,s,v] = rgb2hsv(r,g,b); apply(false);
+  });
+
+  document.addEventListener('click', e => {
+    const sw = e.target.closest('.swatch');
+    if (sw) {
+      e.stopPropagation();
+      currentSwatch = sw;
+      const [r,g,b] = hex2rgb(sw.dataset.hex || '#99c427');
+      [h,s,v] = rgb2hsv(r,g,b);
+      const host = document.getElementById('window').getBoundingClientRect();
+      const r2 = sw.getBoundingClientRect();
+      pop.style.display = 'block';
+      pop.style.left = clamp(r2.left - host.left - 158, 4, host.width - 176) + 'px';
+      pop.style.top  = clamp(r2.top  - host.top  + 20, 4, host.height - 190) + 'px';
+      apply();
+      return;
+    }
+    if (!e.target.closest('#cpPop')) pop.style.display = 'none';
+  });
+})();
+
+/* view state: drag offset + fit-to-screen scale, composed in one transform */
+const view = { dx: 0, dy: 0, scale: 1 };
+function applyViewTransform(){
+  document.getElementById('winScale').style.transform = `translate(${view.dx}px, ${view.dy}px) scale(${view.scale})`;
+}
+
+/* window drag & resize */
+(function(){
+  const win = document.getElementById('window');
+  const header = document.getElementById('pageHeader');
+  header.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const startX = e.clientX, startY = e.clientY, sx = view.dx, sy = view.dy;
+    document.body.classList.add('dragging');
+    const mv = ev => { view.dx = sx + ev.clientX - startX; view.dy = sy + ev.clientY - startY; applyViewTransform(); };
+    const up = () => { document.body.classList.remove('dragging'); window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  });
+  const grip = document.getElementById('grip');
+  grip.addEventListener('pointerdown', e => {
+    e.preventDefault(); e.stopPropagation();
+    const r = win.getBoundingClientRect();
+    const start = {x:e.clientX, y:e.clientY, w:r.width, h:r.height};
+    const mv = ev => {
+      win.style.width  = clamp((start.w + (ev.clientX - start.x)) / view.scale, 560, 1100) + 'px';
+      win.style.height = clamp((start.h + (ev.clientY - start.y)) / view.scale, 420, 800) + 'px';
+    };
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  });
+})();
+
+/* menu key toggles the UI (rebindable in Settings) */
+let closeKeyRaw = 'Insert';
+const prettyKey = k => k == null ? '[-]' : (k === 'Insert' ? 'INS' : (k === ' ' ? 'SPACE' : String(k).replace('Arrow','').toUpperCase().slice(0,6)));
+(function(){
+  const win = document.getElementById('window'), unloaded = document.getElementById('unloaded');
+  window.addEventListener('keydown', e => {
+    if (closeKeyRaw && e.key === closeKeyRaw) {
+      const faded = win.classList.toggle('faded');
+      unloaded.style.display = faded ? 'flex' : 'none';
+    }
+  });
+  unloaded.addEventListener('click', () => { win.classList.remove('faded'); unloaded.style.display = 'none'; });
+})();
+/* menu key keybind — click and press a key; backspace clears, escape cancels */
+(function(){
+  const kp = document.getElementById('menuKeyBind'); if (!kp) return;
+  kp.addEventListener('click', e => {
+    e.stopPropagation();
+    kp.classList.add('listening'); kp.textContent = '...';
+    const onKey = ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      window.removeEventListener('keydown', onKey, true);
+      if (ev.key === 'Escape') {
+        kp.classList.remove('listening');
+        kp.textContent = prettyKey(closeKeyRaw);
+        return;
+      }
+      if (ev.key === 'Backspace' || ev.key === 'Delete') { closeKeyRaw = null; kp.textContent = '[-]'; }
+      else { closeKeyRaw = ev.key; kp.textContent = prettyKey(ev.key); }
+      kp.dataset.key = kp.textContent;
+      kp.classList.remove('listening');
+      const hint = document.getElementById('hintKey'); if (hint) hint.textContent = prettyKey(closeKeyRaw);
+      const uk = document.getElementById('unloadedKey'); if (uk) uk.textContent = prettyKey(closeKeyRaw);
+      notify(`menu key set to <b>${prettyKey(closeKeyRaw)}</b>`, 1800);
+    };
+    window.addEventListener('keydown', onKey, true);
+  });
+})();
+/* pattern background toggle */
+(function(){
+  const t = $$('.toggle').find(x => { const n = $('.name', x); return n && n.textContent === 'Pattern background'; });
+  if (!t) return;
+  const pat = document.querySelector('.pattern');
+  t.addEventListener('click', () => requestAnimationFrame(() => {
+    pat.style.opacity = t.classList.contains('on') ? '1' : '0.12';
+  }));
+})();
+
+/* fit to small screens */
+function fit(){
+  const win = document.getElementById('window');
+  view.scale = Math.min(1, (window.innerWidth - 48) / win.offsetWidth, (window.innerHeight - 96) / win.offsetHeight);
+  applyViewTransform();
+}
+window.addEventListener('resize', fit);
+fit();
+</script>
+</body>
+</html>
