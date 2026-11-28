@@ -1,11 +1,14 @@
 --[[
 	OV-X (overtonight) — menu shell in Lua (Luau).
 
-	Menu SHELL only. This file renders the interface and keeps UI state
-	(flags, keybind, configs). It contains NO game/cheat logic of any kind:
-	every switch flips a value in Hanami.Flags and fires handlers you attach
-	yourself with Hanami.OnFlag(name, fn). Names like "No recoil" or
-	"Silent aim" are labels only — nothing here touches the game.
+	This file renders the interface, keeps UI state (flags, keybind, configs),
+	and hosts the embedded HUD module (target inspector, inventory viewer,
+	staff panel, item finder, ESP renderer). That module only READS game
+	state (raycast target pick, attributes, backpacks, armour models) and
+	draws overlays — it contains NO aimbot or automation logic. Combat
+	switches without an embedded module (No recoil, Aimbot, ...) still flip
+	values in Hanami.Flags and fire handlers you attach yourself with
+	Hanami.OnFlag(name, fn).
 
 	What's included:
 	  * 6 tabs: Combat, ESP, World Visuals, Misc/Exploits, Settings, Players
@@ -458,6 +461,16 @@ local DEFAULTS = {
 	esp_distance = false,
 	esp_tracers = false,
 	esp_chams = false,
+	-- ESP (live embedded renderer)
+	esp_skeleton = false,
+	esp_chams_occluded = true,
+	esp_view_angle = false,
+	esp_offscreen_arrows = true,
+	esp_visible_color = "GREEN",
+	esp_occluded_color = "RED",
+	esp_range = 5000,        -- m
+	arrow_size = 18,         -- px
+	arrow_text_size = 9,     -- px
 	-- World Visuals
 	fv_fullbright = false,
 	fv_nofog = false,
@@ -467,10 +480,20 @@ local DEFAULTS = {
 	speed_studs = 5,  -- capped 1–10 extra studs
 	spider = false,
 	freecam = false,
-	-- Viewers & Detectors (embeds land in a future update — flags arm now)
+	-- Viewers & Detectors / embedded HUD module
 	target_info_viewer = false,
 	inventory_viewer = false,
 	staff_detector = false,
+	item_finder = false,
+	target_range = 5000,     -- m, crosshair target search distance
+	panel_opacity = 72,      -- % (100 = fully opaque panels)
+	-- Game HUD chrome (what the embedded HUD replaces or scales)
+	hide_game_belt = false,
+	hide_game_hud = false,
+	hide_top_bar = false,
+	hotbar_scale = 1.25,     -- x multiplier on slot size
+	hotbar_lift = 0,         -- px the hotbar rides above the bottom edge
+	game_ui_scale = 1.0,     -- scales the game's inventory layout UIScale
 	-- Settings
 	notifications = true,
 	hit_marker_enabled = true,
@@ -1173,6 +1196,2158 @@ cancelCursorSpin = function()
 	end)
 end
 end
+
+-- exposed by the embedded HUD module below (search + pin for the Item Finder menu section)
+HanamiFinder = {} -- global: the embedded module exports search/pin here (also read by the Item Finder section)
+-- the embedded module runs in its own closure so its locals get their own budget
+-- (a plain do-block would still share this chunk's 200-local limit)
+(function()
+-- ============ embedded HUD module (target card / inventory / staff / item finder / ESP) ============
+-- Ported from the CS-HUD overlay script. Its standalone GUI, settings panel,
+-- gear button and input handling are GONE — everything renders inside this
+-- ScreenGui and all values live in Hanami.Flags (Combat/ESP/Most tabs).
+-- The module contains no aimbot logic; the crosshair helper only PICKS the
+-- player the target card inspects.
+local hudLayer0 = 0 -- overlays paint below the menu chrome (menu elements are z >= 1)
+
+local StarterGui  do local ok, svc = pcall(function() return game:GetService("StarterGui") end);  if ok then StarterGui = svc end end
+local RS          do local ok, svc = pcall(function() return game:GetService("ReplicatedStorage") end); if ok then RS = svc end end
+local RunServiceE do local ok, svc = pcall(function() return game:GetService("RunService") end);   if ok then RunServiceE = svc end end
+
+local C_STAFF = Color3.fromRGB(236, 74, 64)
+local C_GOOD  = Color3.fromRGB(118, 198, 120)
+local C_WARN  = Color3.fromRGB(255, 172, 62)
+local C_BAD   = Color3.fromRGB(236, 74, 64)
+local function hpColor(frac)
+	if frac < 0.3 then return C_BAD end
+	if frac < 0.6 then return C_WARN end
+	return C_GOOD
+end
+local function setText(l, s) if l.Text ~= s then l.Text = s end end
+
+-- ─── item icons: game-provided icon atlas (ReplicatedStorage.ItemIconPhotos) ───
+local ICONS, SHEETS, LOWER = {}, {}, {}
+do
+	local ok, d = pcall(function()
+		local m = RS and RS:FindFirstChild("ItemIconPhotos")
+		if not m then return nil end
+		return require(m)
+	end)
+	if ok and typeof(d) == "table" then
+		if typeof(d.icons) == "table" then
+			ICONS = d.icons
+			for k in pairs(ICONS) do LOWER[string.lower(k)] = k end
+		end
+		if typeof(d.sheets) == "table" then SHEETS = d.sheets end
+	end
+end
+
+-- blueprint configs are named BP_X with DisplayName "X Blueprint"; the atlas keys the
+-- real item ("T:Wooden Door"), so strip the prefix/suffix before giving up.
+local function iconFor(raw, display)
+	if not raw or raw == "" then return nil end
+	local bare  = (string.gsub(raw, "^BP_", ""))
+	local clean = (string.gsub(bare, "_%u%u%u%u%u%u$", ""))
+	local cands = { raw, bare, clean }
+	if display and display ~= "" then
+		table.insert(cands, display)
+		table.insert(cands, (string.gsub(display, "%s*Blueprint%s*$", "")))
+	end
+	for _, c in ipairs(cands) do
+		for _, pfx in ipairs({ "T:", "I:" }) do
+			local key = pfx .. c
+			local e = ICONS[key]
+			if not e then
+				local hit = LOWER[string.lower(key)]
+				if hit then e = ICONS[hit] end
+			end
+			if e then
+				local sheet = SHEETS[e.s]
+				if sheet then return sheet, Vector2.new(e.x, e.y) end
+			end
+		end
+	end
+	return nil
+end
+
+-- ─── item index: 861 configs under ReplicatedStorage.InventoryRemotes.Items ───
+local ITEMS, ITEM_COUNT = {}, 0
+do
+	local ok, folder = pcall(function()
+		local inv = RS and RS:FindFirstChild("InventoryRemotes")
+		return inv and inv:FindFirstChild("Items")
+	end)
+	if ok and folder then
+		for _, c in ipairs(folder:GetChildren()) do
+			local isCfg
+			pcall(function() isCfg = c:IsA("Configuration") end)
+			if isCfg then
+				local disp = c:GetAttribute("DisplayName")
+				if typeof(disp) ~= "string" or disp == "" then disp = c.Name end
+				local sheet, off = iconFor(c.Name, disp)
+				ITEMS[c.Name] = {
+					name     = c.Name,
+					display  = disp,
+					bp       = string.sub(c.Name, 1, 3) == "BP_",
+					edible   = c:GetAttribute("Edible") == true,
+					wearable = c:GetAttribute("Wearable") == true,
+					sheet    = sheet,
+					offset   = off,
+				}
+				ITEM_COUNT = ITEM_COUNT + 1
+			end
+		end
+	end
+end
+
+-- ToolCount_<Name> attributes are crafted tools whose config sits under another name.
+local TOOL_ALIAS = {}
+for _, meta in pairs(ITEMS) do
+	local stripped = (string.gsub(meta.display, "%s*Blueprint%s*$", ""))
+	local key = string.gsub(string.lower(stripped), "%s+", "")
+	if key ~= "" then
+		TOOL_ALIAS[key] = {
+			name = stripped, display = stripped, bp = false,
+			wearable = false, sheet = meta.sheet, offset = meta.offset,
+		}
+	end
+end
+
+local function resolveItem(key)
+	local meta = ITEMS[key]
+	if meta then return meta, key end
+	if string.sub(key, 1, 10) == "ToolCount_" then
+		local suffix = string.sub(key, 11)
+		local alias = TOOL_ALIAS[string.gsub(string.lower(suffix), "%s+", "")]
+		if alias then return alias, suffix end
+	end
+	return nil, nil
+end
+
+local function setIcon(label, sheet, offset)
+	if sheet then
+		if label.Image ~= sheet then label.Image = sheet end
+		label.ImageRectOffset = offset
+		label.ImageRectSize = Vector2.new(256, 256)
+		label.Visible = true
+		return true
+	end
+	label.Visible = false
+	return false
+end
+
+local function newIcon(parent, size, props)
+	local p = {
+		Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1, Image = "",
+		Visible = false, ScaleType = Enum.ScaleType.Stretch, ZIndex = hudLayer0,
+	}
+	for k, v in pairs(props or {}) do p[k] = v end
+	return new("ImageLabel", (function() p.Parent = parent; return p end)())
+end
+
+-- ─── armour helpers ──────────────────────────────────────────────────────
+local function armorPieces(model)
+	local list = {}
+	if not model then return list end
+	for _, v in ipairs(model:GetChildren()) do
+		if string.sub(v.Name, 1, 6) == "Armor_" then table.insert(list, v) end
+	end
+	return list
+end
+
+local function armorCond(piece, plr)
+	local a = piece:GetAttribute("Condition")
+	if typeof(a) == "number" then return a end
+	local v = piece:FindFirstChild("Condition")
+	if v and v:IsA("ValueBase") and typeof(v.Value) == "number" then return v.Value end
+	if plr then
+		local b
+		pcall(function() b = plr:GetAttribute(piece.Name .. "_Condition") end)
+		if typeof(b) == "number" then return b end
+	end
+	return nil
+end
+
+local function toolCondition(tool)
+	if not tool then return nil end
+	local c = tool:GetAttribute("Condition")
+	if typeof(c) == "number" then return c end
+	return nil
+end
+
+-- ─── state ───────────────────────────────────────────────────────────────
+local char, hum
+local lastHp = 100
+local flash = 0
+local shown = false
+local forced, pinned
+local currentModel, currentPlr
+local lastInvPlr, lastInvAt = nil, 0
+local invPlr = nil
+local invKinds, invTotal = 0, 0
+local invOwnerName = "YOU"
+
+local staffCache = {}
+local finderQuery, finderResults = "", {}
+local finderGen = 0
+
+local params
+pcall(function()
+	params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+end)
+
+local function bind(c)
+	char = c
+	pcall(function() hum = c:WaitForChild("Humanoid", 10) end)
+	lastHp = (hum and hum.Health) or 100
+	if params then pcall(function() params.FilterDescendantsInstances = { c } end) end
+end
+
+do
+	pcall(function()
+		if LocalPlayer.Character then bind(LocalPlayer.Character) end
+		LocalPlayer.CharacterAdded:Connect(bind)
+	end)
+end
+
+-- ─── inventory read (attributes carry every item count) ──────────────────
+local function readInv(plr)
+	local res, dep = {}, {}
+	if not plr then return res, dep, {} end
+
+	local eqTool
+	pcall(function() eqTool = plr.Character and plr.Character:FindFirstChildOfClass("Tool") end)
+	local eqName = eqTool and string.lower((string.gsub(eqTool.Name, "%s+", ""))) or nil
+
+	local attrs
+	pcall(function() attrs = plr:GetAttributes() end)
+	if typeof(attrs) == "table" then
+		for k, v in pairs(attrs) do
+			if typeof(v) == "number" and v > 0 then
+				local meta, bareKey = resolveItem(k)
+				if meta and not meta.wearable then
+					local bare = string.lower((string.gsub((string.gsub(bareKey, "^BP_", "")), "%s+", "")))
+					table.insert(meta.bp and dep or res, {
+						name     = bareKey,
+						display  = meta.display,
+						count    = v,
+						sheet    = meta.sheet,
+						offset   = meta.offset,
+						equipped = eqName ~= nil and bare == eqName,
+					})
+				end
+			end
+		end
+	end
+
+	local carried = {}
+	local seen = {}
+	for _, e in ipairs(res) do seen[string.lower(e.display)] = true end
+	for _, e in ipairs(dep) do seen[string.lower(e.display)] = true end
+
+	local bp
+	pcall(function() bp = plr:FindFirstChildOfClass("Backpack") end)
+	if bp then
+		for _, tool in ipairs(bp:GetChildren()) do
+			local isTool
+			pcall(function() isTool = tool:IsA("Tool") end)
+			if isTool then
+				local key = string.lower(tool.Name)
+				if not seen[key] then
+					seen[key] = true
+					local sheet, off = iconFor(tool.Name)
+					table.insert(carried, {
+						name = tool.Name, display = tool.Name, count = 1,
+						sheet = sheet, offset = off,
+						equipped = eqName ~= nil and string.lower((string.gsub(tool.Name, "%s+", ""))) == eqName,
+					})
+				end
+			end
+		end
+	end
+	table.sort(carried, function(a, b) return a.display < b.display end)
+
+	local function byCount(a, b) return a.count > b.count end
+	table.sort(res, byCount)
+	table.sort(dep, byCount)
+	return res, dep, carried
+end
+-- ─── staff detection (group ranks polled gently; tags from attributes) ──────
+local STAFF_ATTRS = { "Admin", "Mod", "Staff", "IsAdmin", "IsStaff", "Owner", "Developer" }
+local STAFF_TEXT  = { "StaffTag", "Rank", "Role", "Title" }
+local GROUP_ID
+pcall(function() GROUP_ID = game.CreatorId end)
+
+local function attrTag(p)
+	local tag
+	for _, k in ipairs(STAFF_ATTRS) do
+		local ok, v = pcall(function() return p:GetAttribute(k) end)
+		if ok and v == true then return string.upper(k) end
+	end
+	for _, k in ipairs(STAFF_TEXT) do
+		local ok, v = pcall(function() return p:GetAttribute(k) end)
+		if ok and typeof(v) == "string" and v ~= "" and string.lower(v) ~= "member" then
+			return string.upper(v)
+		end
+	end
+	local team
+	pcall(function() team = p.Team end)
+	if team then
+		local n = string.lower(team.Name or "")
+		if string.find(n, "staff") or string.find(n, "admin") or string.find(n, "mod") or string.find(n, "owner") then
+			return string.upper(team.Name)
+		end
+	end
+	return nil
+end
+
+local STAFF_ROLE_WORDS = { "admin", "moderator", "owner", "developer", "staff", "manager", "founder", "creator" }
+
+local function roleIsStaff(role)
+	if typeof(role) ~= "string" or role == "" then return false end
+	local r = string.lower(role)
+	for _, w in ipairs(STAFF_ROLE_WORDS) do
+		if string.find(r, w, 1, true) then return true end
+	end
+	return false
+end
+
+local function staffInfoOf(p)
+	local e = staffCache[p] or {}
+	e.attr = attrTag(p)
+	if e.attr then
+		e.tag = e.attr
+	elseif roleIsStaff(e.role) then
+		-- group rank alone over-tags; the role NAME is the real signal
+		e.tag = string.upper(e.role)
+	else
+		e.tag = nil
+	end
+	staffCache[p] = e
+	return e
+end
+
+local function hudLoop(fn)
+	if type(task) == "table" and task.spawn then
+		task.spawn(fn)
+	elseif type(spawn) == "function" then
+		spawn(fn)
+	end
+end
+
+-- GetRankInGroup is a web call: one player per tick, 60s TTL per player.
+if GROUP_ID then
+	hudLoop(function()
+		while lifecycle.alive do
+			local now = os.clock()
+			local pick
+			for _, p in ipairs(Players:GetPlayers()) do
+				local e = staffCache[p]
+				if not e or not e.rankAt or (now - e.rankAt) > 60 then
+					pick = p
+					break
+				end
+			end
+			if pick then
+				local ok, r = pcall(function() return pick:GetRankInGroup(GROUP_ID) end)
+				local e = staffCache[pick] or {}
+				if ok and typeof(r) == "number" then e.rank = r end
+				local ok2, ro = pcall(function() return pick:GetRoleInGroup(GROUP_ID) end)
+				if ok2 and typeof(ro) == "string" then e.role = ro end
+				e.rankAt = os.clock()
+				staffCache[pick] = e
+				staffInfoOf(pick)
+			end
+			task.wait(1.5)
+		end
+	end)
+
+	hudLoop(function()
+		while lifecycle.alive do
+			pcall(function()
+				for _, p in ipairs(Players:GetPlayers()) do staffInfoOf(p) end
+				for p in pairs(staffCache) do
+					if not p.Parent then staffCache[p] = nil end
+				end
+			end)
+			task.wait(2)
+		end
+	end)
+end
+
+-- ─── item finder: search text → players carrying matching items ─────────────
+local function runFinder(text)
+	finderGen = finderGen + 1
+	local gen = finderGen
+	finderQuery = text or ""
+
+	task.defer(function()
+		task.wait(0.12)
+		if gen ~= finderGen then return end
+
+		local terms = {}
+		for part in string.gmatch(string.lower(finderQuery), "[^,]+") do
+			part = (string.gsub(part, "^%s+", ""))
+			part = (string.gsub(part, "%s+$", ""))
+			if #part >= 2 then table.insert(terms, part) end
+		end
+
+		if #terms == 0 then
+			finderResults = {}
+			return
+		end
+
+		local hits = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			local attrs
+			pcall(function() attrs = p:GetAttributes() end)
+			if typeof(attrs) == "table" then
+				for k, v in pairs(attrs) do
+					if typeof(v) == "number" and v > 0 then
+						local meta, bareKey = resolveItem(k)
+						if meta then
+							local dn, kn = string.lower(meta.display), string.lower(bareKey)
+							local matched = false
+							for _, term in ipairs(terms) do
+								if string.find(dn, term, 1, true) or string.find(kn, term, 1, true) then
+									matched = true
+									break
+								end
+							end
+							if matched then
+								table.insert(hits, { plr = p, meta = meta, count = v })
+							end
+						end
+					end
+				end
+			end
+			local bp
+			pcall(function() bp = p:FindFirstChildOfClass("Backpack") end)
+			if bp then
+				for _, tool in ipairs(bp:GetChildren()) do
+					local isTool
+					pcall(function() isTool = tool:IsA("Tool") end)
+					if isTool then
+						local dn = string.lower(tool.Name)
+						local kn = string.lower((string.gsub(tool.Name, "%s+", "")))
+						local matched = false
+						for _, term in ipairs(terms) do
+							if string.find(dn, term, 1, true) or string.find(kn, term, 1, true) then
+								matched = true
+								break
+							end
+						end
+						if matched then
+							local sheet, off = iconFor(tool.Name)
+							table.insert(hits, {
+								plr = p, count = 1,
+								meta = { display = tool.Name, sheet = sheet, offset = off, weapon = true, bp = false, wearable = false },
+							})
+						end
+					end
+				end
+			end
+		end
+		table.sort(hits, function(a, b)
+			if a.count ~= b.count then return a.count > b.count end
+			return a.plr.Name < b.plr.Name
+		end)
+
+		finderResults = hits
+	end)
+end
+
+hudLoop(function()
+	while lifecycle.alive do
+		task.wait(2)
+		if #finderQuery >= 2 then runFinder(finderQuery) end
+	end
+end)
+-- ─── damage vignette (behind everything else) ──────────────────────────────
+local vig = {}
+local function vigEdge(props, rotation)
+	local f = new("Frame", {
+		Parent = screenGui,
+		AnchorPoint = props.anchor, Position = props.pos, Size = props.size,
+		BackgroundColor3 = C_BAD, BackgroundTransparency = 1,
+		BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	new("UIGradient", {
+		Parent = f, Rotation = rotation,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+	})
+	table.insert(vig, f)
+end
+vigEdge({ anchor = Vector2.new(0, 0), pos = UDim2.fromOffset(0, 0), size = UDim2.new(1, 0, 0, 170) }, 90)
+vigEdge({ anchor = Vector2.new(0, 1), pos = UDim2.new(0, 0, 1, 0), size = UDim2.new(1, 0, 0, 170) }, 270)
+vigEdge({ anchor = Vector2.new(0, 0), pos = UDim2.fromOffset(0, 0), size = UDim2.new(0, 170, 1, 0) }, 0)
+vigEdge({ anchor = Vector2.new(1, 0), pos = UDim2.new(1, 0, 0, 0), size = UDim2.new(0, 170, 1, 0) }, 180)
+
+-- ─── own weapon (bottom-left) ─────────────────────────────────────────────
+local weaponBlock = new("Frame", {
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 14, 1, -104),
+	Size = UDim2.fromOffset(240, 82),
+	BackgroundTransparency = 1, ZIndex = hudLayer0,
+})
+local ownIcon = newIcon(weaponBlock, 30, { Position = UDim2.fromOffset(0, 12) })
+local weaponName = new("TextLabel", {
+	Parent = weaponBlock, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(38, 20), Size = UDim2.fromOffset(200, 18),
+	FontFace = pfont(Enum.FontWeight.Regular), Text = "", TextSize = 13,
+	TextColor3 = TEXT, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+local condNum = new("TextLabel", {
+	Parent = weaponBlock, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(38, 34), Size = UDim2.fromOffset(200, 30),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 28,
+	TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+local condBarBg = new("Frame", {
+	Parent = weaponBlock,
+	Position = UDim2.fromOffset(38, 74), Size = UDim2.fromOffset(200, 2),
+	BackgroundColor3 = INLINE, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+local condBarFill = new("Frame", {
+	Parent = condBarBg,
+	Size = UDim2.fromScale(0, 1), BackgroundColor3 = ACCENT,
+	BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+reg(condBarFill, "accent")
+
+-- ─── hotbar mirror (bottom-centre) ────────────────────────────────────────
+local SLOTS, BELT_SLOTS = 7, 6
+local trough = new("Frame", {
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -62),
+	Size = UDim2.fromOffset(SLOTS * 52 + (SLOTS - 1) * 6 + 16, 64),
+	BackgroundColor3 = OUTLINE, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+new("Frame", {
+	Parent = trough, Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2), BackgroundColor3 = BODY,
+	BackgroundTransparency = 0.35, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+local strip = new("Frame", {
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -68),
+	Size = UDim2.fromOffset(SLOTS * 52 + (SLOTS - 1) * 6, 52),
+	BackgroundTransparency = 1, ZIndex = hudLayer0,
+})
+local stripList = new("UIListLayout", {
+	Parent = strip, FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+})
+
+local slots = {}
+local slotCache = {}
+for i = 1, SLOTS do
+	local frame = new("Frame", {
+		Parent = strip,
+		Size = UDim2.fromOffset(52, 52), LayoutOrder = i,
+		BackgroundColor3 = BODY, BackgroundTransparency = 0.3,
+		BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	local stroke = new("UIStroke", {
+		Parent = frame, Color = Color3.fromRGB(255, 255, 255),
+		Thickness = 1, Transparency = 0.5,
+	})
+	local img = new("ImageLabel", {
+		Parent = frame,
+		Size = UDim2.fromOffset(36, 36),
+		Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Stretch,
+		Visible = false, ZIndex = hudLayer0,
+	})
+	local condBg = new("Frame", {
+		Parent = frame,
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -4),
+		Size = UDim2.fromOffset(38, 3),
+		BackgroundColor3 = INLINE, BackgroundTransparency = 0.25,
+		BorderSizePixel = 0, Visible = false, ZIndex = hudLayer0,
+	})
+	local condFill = new("Frame", {
+		Parent = condBg,
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = C_GOOD,
+		BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	local num = new("TextLabel", {
+		Parent = frame,
+		Position = UDim2.new(1, -4, 0, 2), AnchorPoint = Vector2.new(1, 0),
+		Size = UDim2.fromOffset(14, 12), BackgroundTransparency = 1,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		Text = tostring(i), TextSize = 9, TextColor3 = TEXT_DIM,
+		TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
+	})
+	local btn = new("TextButton", {
+		Parent = frame,
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Text = "", AutoButtonColor = false, ZIndex = hudLayer0,
+	})
+	btn.MouseButton1Click:Connect(function()
+		local d = slotCache[i]
+		if d and d.node then
+			pcall(function() firesignal(d.node.MouseButton1Click) end)
+		end
+	end)
+	slots[i] = { frame = frame, stroke = stroke, img = img, condBg = condBg, condFill = condFill, num = num }
+end
+
+local function applyBeltLayout()
+	local s = clamp(tonumber(Flags.hotbar_scale) or 1.25, 0.7, 2.2)
+	local slot = math.floor(52 * s + 0.5)
+	local pad = math.max(3, math.floor(6 * s + 0.5))
+	local stripW = SLOTS * slot + (SLOTS - 1) * pad
+	local lift = clamp(math.floor(tonumber(Flags.hotbar_lift) or 0), 0, 160)
+	local stripBottom = 56 + lift
+
+	trough.Size = UDim2.fromOffset(stripW + 16, slot + 12)
+	trough.Position = UDim2.new(0.5, 0, 1, -(stripBottom - 6))
+	strip.Size = UDim2.fromOffset(stripW, slot)
+	strip.Position = UDim2.new(0.5, 0, 1, -stripBottom)
+	stripList.Padding = UDim.new(0, pad)
+
+	local icon = math.max(14, math.floor(36 * s + 0.5))
+	local barW = math.max(14, math.floor(38 * s + 0.5))
+	local barH = math.max(2, math.floor(3 * s + 0.5))
+	local numSize = math.max(9, math.floor(9 * s + 0.5))
+
+	for i = 1, SLOTS do
+		local c = slots[i]
+		c.frame.Size = UDim2.fromOffset(slot, slot)
+		c.img.Size = UDim2.fromOffset(icon, icon)
+		c.condBg.Size = UDim2.fromOffset(barW, barH)
+		c.condBg.Position = UDim2.new(0.5, 0, 1, -math.max(2, math.floor(4 * s + 0.5)))
+		c.num.TextSize = numSize
+		c.num.Position = UDim2.new(1, -math.max(3, math.floor(4 * s + 0.5)), 0, math.max(2, math.floor(2 * s + 0.5)))
+	end
+end
+-- ─── staff panel (left edge) ──────────────────────────────────────────────
+local STAFF_ROWS = 4
+local staffPanel, staffPanelInner
+staffPanel = new("Frame", {
+	Parent = screenGui,
+	Position = UDim2.fromOffset(14, 118),
+	Size = UDim2.fromOffset(264, 22 + STAFF_ROWS * 24 + 8),
+	BackgroundColor3 = OUTLINE, BorderSizePixel = 0,
+	Visible = false, ZIndex = hudLayer0,
+})
+staffPanelInner = new("Frame", {
+	Parent = staffPanel, Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = BODY, BackgroundTransparency = 0.28,
+	BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+new("Frame", {
+	Parent = staffPanelInner, Size = UDim2.new(1, 0, 0, 22),
+	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+	BackgroundTransparency = 0.93, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+new("TextLabel", {
+	Parent = staffPanelInner, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(8, 0), Size = UDim2.fromOffset(120, 22),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "STAFF", TextSize = 11,
+	TextColor3 = TEXT_DIM, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+local staffCount = new("TextLabel", {
+	Parent = staffPanelInner, BackgroundTransparency = 1,
+	Position = UDim2.new(1, -8, 0, 0), AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.fromOffset(80, 22),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "0", TextSize = 11,
+	TextColor3 = C_STAFF, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
+})
+local staffBody = new("Frame", {
+	Parent = staffPanelInner,
+	Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, 0, 1, -22),
+	BackgroundTransparency = 1, ZIndex = hudLayer0,
+})
+new("UIListLayout", {
+	Parent = staffBody, FillDirection = Enum.FillDirection.Vertical,
+	Padding = UDim.new(0, 0), SortOrder = Enum.SortOrder.LayoutOrder,
+})
+local staffRows = {}
+for i = 1, STAFF_ROWS do
+	local row = new("Frame", {
+		Parent = staffBody, Size = UDim2.new(1, 0, 0, 24),
+		BackgroundTransparency = 1, LayoutOrder = i, ZIndex = hudLayer0,
+	})
+	local dot = new("Frame", {
+		Parent = row, Size = UDim2.fromOffset(4, 4),
+		Position = UDim2.fromOffset(8, 10),
+		BackgroundColor3 = C_STAFF, BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	new("UICorner", { Parent = dot, CornerRadius = UDim.new(1, 0) })
+	local nm = new("TextLabel", {
+		Parent = row, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(18, 2), Size = UDim2.new(1, -120, 0, 20),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 11,
+		TextColor3 = TEXT, TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = hudLayer0,
+	})
+	local tag = new("TextLabel", {
+		Parent = row, BackgroundTransparency = 1,
+		Position = UDim2.new(1, -8, 0, 2), AnchorPoint = Vector2.new(1, 0),
+		Size = UDim2.fromOffset(100, 20),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 9,
+		TextColor3 = C_STAFF, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
+	})
+	staffRows[i] = { row = row, dot = dot, name = nm, tag = tag }
+end
+
+-- ─── inventory panel (right edge) ─────────────────────────────────────────
+local INV_POOL = 96
+local INV_W, INV_H = 300, 400
+local invPanel, invPanelInner
+invPanel = new("Frame", {
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -14, 0, 392),
+	Size = UDim2.fromOffset(INV_W, INV_H),
+	BackgroundColor3 = OUTLINE, BorderSizePixel = 0,
+	Visible = false, ZIndex = hudLayer0,
+})
+invPanelInner = new("Frame", {
+	Parent = invPanel, Position = UDim2.fromOffset(1, 1),
+	Size = UDim2.new(1, -2, 1, -2),
+	BackgroundColor3 = BODY, BackgroundTransparency = 0.28,
+	BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+new("Frame", {
+	Parent = invPanelInner, Size = UDim2.new(1, 0, 0, 22),
+	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+	BackgroundTransparency = 0.93, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+new("TextLabel", {
+	Parent = invPanelInner, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(8, 0), Size = UDim2.fromOffset(90, 22),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "INVENTORY", TextSize = 11,
+	TextColor3 = TEXT_DIM, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+local invOwner = new("TextLabel", {
+	Parent = invPanelInner, BackgroundTransparency = 1,
+	Position = UDim2.new(1, -8, 0, 0), AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.fromOffset(180, 22),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "YOU", TextSize = 10,
+	TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Right,
+	TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = hudLayer0,
+})
+reg(invOwner, "text")
+local scroll = new("ScrollingFrame", {
+	Parent = invPanelInner,
+	Position = UDim2.fromOffset(0, 26),
+	Size = UDim2.new(1, 0, 1, -46),
+	BackgroundTransparency = 1, BorderSizePixel = 0,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
+	ScrollBarThickness = 3,
+	ScrollBarImageColor3 = TEXT_FAINT,
+	ScrollBarImageTransparency = 0.4,
+	ClipsDescendants = true, ZIndex = hudLayer0,
+})
+new("UIPadding", {
+	Parent = scroll,
+	PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 4),
+})
+new("UIListLayout", {
+	Parent = scroll, SortOrder = Enum.SortOrder.LayoutOrder,
+	Padding = UDim.new(0, 0),
+})
+local invSummary = new("TextLabel", {
+	Parent = invPanelInner, BackgroundTransparency = 1,
+	Position = UDim2.new(0, 8, 1, -16),
+	Size = UDim2.new(1, -16, 0, 12),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 9,
+	TextColor3 = TEXT_FAINT, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
+})
+local invHeaders = {}
+for i = 1, 3 do
+	local row = new("Frame", {
+		Parent = scroll, Size = UDim2.new(1, 0, 0, 16),
+		BackgroundTransparency = 1, Visible = false, ZIndex = hudLayer0,
+	})
+	local lb = new("TextLabel", {
+		Parent = row, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, 3), Size = UDim2.new(1, 0, 0, 12),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 9,
+		TextColor3 = TEXT_FAINT, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+	})
+	invHeaders[i] = { row = row, label = lb }
+end
+local invRows = {}
+for i = 1, INV_POOL do
+	local row = new("Frame", {
+		Parent = scroll, Size = UDim2.new(1, 0, 0, 18),
+		BackgroundTransparency = 1, Visible = false, ZIndex = hudLayer0,
+	})
+	local ic = newIcon(row, 14, { Position = UDim2.fromOffset(0, 2), ZIndex = hudLayer0 })
+	local nm = new("TextLabel", {
+		Parent = row, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(20, 0), Size = UDim2.new(1, -80, 0, 18),
+		FontFace = pfont(Enum.FontWeight.Regular), Text = "", TextSize = 11,
+		TextColor3 = Color3.fromRGB(206, 209, 214),
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = hudLayer0,
+	})
+	local ct = new("TextLabel", {
+		Parent = row, BackgroundTransparency = 1,
+		Position = UDim2.new(1, 0, 0, 0), AnchorPoint = Vector2.new(1, 0),
+		Size = UDim2.fromOffset(60, 18),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 10,
+		TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
+	})
+	local hit = new("TextButton", {
+		Parent = row, Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1, Text = "", AutoButtonColor = false, ZIndex = hudLayer0,
+	})
+	hit.MouseButton1Click:Connect(function()
+		local w = invRows[i]
+		if w and w.plr then
+			local c
+			pcall(function() c = w.plr.Character end)
+			if c then pinned = c end
+		end
+	end)
+	invRows[i] = { row = row, icon = ic, name = nm, count = ct, plr = nil }
+end
+local function renderEntries(entries)
+	local hi, ii = 0, 0
+	for idx, e in ipairs(entries) do
+		if e.header then
+			hi = hi + 1
+			local w = invHeaders[hi]
+			if w then
+				w.row.Visible = true
+				w.row.LayoutOrder = idx
+				setText(w.label, e.header)
+			end
+		else
+			ii = ii + 1
+			local w = invRows[ii]
+			if w then
+				w.row.Visible = true
+				w.row.LayoutOrder = idx
+				setIcon(w.icon, e.sheet, e.offset)
+				setText(w.name, e.display)
+				setText(w.count, tostring(e.count))
+				w.name.TextColor3 = e.equipped and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(206, 209, 214)
+				w.count.TextColor3 = e.equipped and Color3.fromRGB(255, 255, 255) or ACCENT
+				w.plr = e.plr
+			end
+		end
+	end
+	for i = hi + 1, #invHeaders do invHeaders[i].row.Visible = false end
+	for i = ii + 1, #invRows do invRows[i].row.Visible = false; invRows[i].plr = nil end
+	return ii
+end
+local function renderInvList(res, dep, carried, owner)
+	local entries = {}
+	if #res > 0 then
+		table.insert(entries, { header = "RESOURCES" })
+		for _, e in ipairs(res) do e.plr = owner; table.insert(entries, e) end
+	end
+	if #dep > 0 then
+		table.insert(entries, { header = "DEPLOYABLES" })
+		for _, e in ipairs(dep) do e.plr = owner; table.insert(entries, e) end
+	end
+	if carried and #carried > 0 then
+		table.insert(entries, { header = "CARRIED" })
+		for _, e in ipairs(carried) do e.plr = owner; table.insert(entries, e) end
+	end
+	return renderEntries(entries)
+end
+-- ─── target card (top-centre) ─────────────────────────────────────────────
+local CARD_REST = 76
+local CARD_OFF  = CARD_REST - 8
+local CARD_W, CARD_H = 420, 222
+
+local card = new("CanvasGroup", {
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, CARD_REST),
+	Size = UDim2.fromOffset(CARD_W, CARD_H),
+	BackgroundColor3 = BODY, BackgroundTransparency = 0.28,
+	GroupTransparency = 1, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+new("UIStroke", {
+	Parent = card, Color = OUTLINE, Thickness = 1, Transparency = 0,
+})
+local accentBar = new("Frame", {
+	Parent = card,
+	Size = UDim2.new(0, 2, 1, 0),
+	BackgroundColor3 = ACCENT, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+reg(accentBar, "accent")
+local tName = new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(12, 6), Size = UDim2.fromOffset(240, 20),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 16,
+	TextColor3 = TEXT, TextXAlignment = Enum.TextXAlignment.Left,
+	TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = hudLayer0,
+})
+local tDowned = new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(256, 9), Size = UDim2.fromOffset(56, 14),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "DOWNED", TextSize = 9,
+	TextColor3 = C_BAD, TextXAlignment = Enum.TextXAlignment.Left,
+	Visible = false, ZIndex = hudLayer0,
+})
+local tDist = new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.new(1, -12, 0, 7), AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.fromOffset(90, 18),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 13,
+	TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
+})
+reg(tDist, "text")
+local tHp = new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(12, 26), Size = UDim2.fromOffset(160, 15),
+	FontFace = pfont(Enum.FontWeight.Regular), Text = "", TextSize = 12,
+	TextColor3 = TEXT, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+local tBarBg = new("Frame", {
+	Parent = card,
+	Position = UDim2.fromOffset(12, 43), Size = UDim2.new(1, -24, 0, 3),
+	BackgroundColor3 = INLINE, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+local tBarFill = new("Frame", {
+	Parent = tBarBg,
+	Size = UDim2.fromScale(1, 1), BackgroundColor3 = C_GOOD,
+	BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+new("Frame", {
+	Parent = card,
+	Position = UDim2.fromOffset(12, 52), Size = UDim2.new(1, -24, 0, 1),
+	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+	BackgroundTransparency = 0.86, BorderSizePixel = 0, ZIndex = hudLayer0,
+})
+new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(12, 56), Size = UDim2.fromOffset(80, 11),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "EQUIPPED", TextSize = 9,
+	TextColor3 = TEXT_DIM, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+local eqIcon = newIcon(card, 32, { Position = UDim2.fromOffset(12, 68), ZIndex = hudLayer0 })
+local tWeapon = new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(52, 70), Size = UDim2.fromOffset(250, 16),
+	FontFace = pfont(Enum.FontWeight.Regular), Text = "", TextSize = 13,
+	TextColor3 = TEXT, TextXAlignment = Enum.TextXAlignment.Left,
+	TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = hudLayer0,
+})
+local tCond = new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.new(1, -12, 0, 70), AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.fromOffset(90, 16),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 12,
+	TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
+})
+reg(tCond, "text")
+new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(12, 104), Size = UDim2.fromOffset(80, 11),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "ARMOR", TextSize = 9,
+	TextColor3 = TEXT_DIM, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+local armorStrip = new("Frame", {
+	Parent = card,
+	Position = UDim2.fromOffset(12, 116), Size = UDim2.new(1, -24, 0, 30),
+	BackgroundTransparency = 1, ZIndex = hudLayer0,
+})
+new("UIListLayout", {
+	Parent = armorStrip, FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+})
+local armorCells = {}
+for i = 1, 12 do
+	local cell = new("Frame", {
+		Parent = armorStrip,
+		Size = UDim2.fromOffset(26, 30), LayoutOrder = i,
+		BackgroundTransparency = 1, Visible = false, ZIndex = hudLayer0,
+	})
+	local ic = newIcon(cell, 26, { ZIndex = hudLayer0 })
+	local bg = new("Frame", {
+		Parent = cell,
+		Position = UDim2.fromOffset(0, 26), Size = UDim2.fromOffset(26, 2),
+		BackgroundColor3 = INLINE, BorderSizePixel = 0,
+		Visible = false, ZIndex = hudLayer0,
+	})
+	local fill = new("Frame", {
+		Parent = bg,
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = C_GOOD,
+		BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	armorCells[i] = { cell = cell, icon = ic, bg = bg, fill = fill }
+end
+local armorNone = new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(12, 122), Size = UDim2.new(1, -24, 0, 16),
+	FontFace = pfont(Enum.FontWeight.Regular), Text = "NONE", TextSize = 11,
+	TextColor3 = TEXT_FAINT, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+new("TextLabel", {
+	Parent = card, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(12, 150), Size = UDim2.fromOffset(120, 11),
+	FontFace = pfont(Enum.FontWeight.Bold), Text = "HOT BAR", TextSize = 9,
+	TextColor3 = TEXT_DIM, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+})
+local hotStrip = new("Frame", {
+	Parent = card,
+	Position = UDim2.fromOffset(12, 162), Size = UDim2.new(1, -24, 0, 48),
+	BackgroundTransparency = 1, ZIndex = hudLayer0,
+})
+new("UIListLayout", {
+	Parent = hotStrip, FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+})
+local hotCells = {}
+for i = 1, 6 do
+	local cell = new("Frame", {
+		Parent = hotStrip,
+		Size = UDim2.fromOffset(62, 48), LayoutOrder = i,
+		BackgroundColor3 = INLINE, BackgroundTransparency = 0.5,
+		BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	local ic = newIcon(cell, 24, { Position = UDim2.fromOffset(19, 3), ZIndex = hudLayer0 })
+	local nm = new("TextLabel", {
+		Parent = cell, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(2, 29), Size = UDim2.fromOffset(58, 14),
+		FontFace = pfont(Enum.FontWeight.Regular), Text = "", TextSize = 8,
+		TextColor3 = TEXT_DIM, TextXAlignment = Enum.TextXAlignment.Center,
+		TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = hudLayer0,
+	})
+	new("TextLabel", {
+		Parent = cell, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(3, 1), Size = UDim2.fromOffset(10, 9),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = tostring(i), TextSize = 7,
+		TextColor3 = TEXT_FAINT, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = hudLayer0,
+	})
+	hotCells[i] = { cell = cell, icon = ic, name = nm }
+end
+
+-- ─── esp layer ────────────────────────────────────────────────────────────
+local espLayer = new("Frame", {
+	Parent = screenGui,
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1, BorderSizePixel = 0,
+	ClipsDescendants = false, ZIndex = hudLayer0,
+})
+local ESP_POOL, LINE_POOL, ARROW_POOL = 48, 220, 32
+local VIS_COLORS = { GREEN = Color3.fromRGB(118, 198, 120), LIME = Color3.fromRGB(176, 240, 96), CYAN = Color3.fromRGB(96, 220, 230), WHITE = Color3.fromRGB(255, 255, 255) }
+local OCC_COLORS = { RED = Color3.fromRGB(236, 74, 64), ORANGE = Color3.fromRGB(255, 158, 43), PINK = Color3.fromRGB(255, 96, 160), YELLOW = Color3.fromRGB(240, 210, 70) }
+
+local espCells = {}
+for i = 1, ESP_POOL do
+	local box = new("Frame", {
+		Parent = espLayer,
+		BackgroundTransparency = 1, BorderSizePixel = 0,
+		Visible = false, ZIndex = hudLayer0,
+	})
+	local stroke = new("UIStroke", {
+		Parent = box, Color = Color3.fromRGB(255, 255, 255),
+		Thickness = 1, Transparency = 0.45,
+	})
+	local corners = {}
+	for k = 1, 4 do
+		local ax = (k == 2 or k == 4) and 1 or 0
+		local ay = (k == 3 or k == 4) and 1 or 0
+		local hbar = new("Frame", {
+			Parent = box, AnchorPoint = Vector2.new(ax, ay),
+			Position = UDim2.new(ax, 0, ay, 0),
+			Size = UDim2.new(0.3, 0, 0, 1),
+			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+			BorderSizePixel = 0, Visible = false, ZIndex = hudLayer0,
+		})
+		local vbar = new("Frame", {
+			Parent = box, AnchorPoint = Vector2.new(ax, ay),
+			Position = UDim2.new(ax, 0, ay, 0),
+			Size = UDim2.new(0, 1, 0.3, 0),
+			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+			BorderSizePixel = 0, Visible = false, ZIndex = hudLayer0,
+		})
+		table.insert(corners, hbar)
+		table.insert(corners, vbar)
+	end
+	local nm = new("TextLabel", {
+		Parent = box, BackgroundTransparency = 1,
+		Position = UDim2.new(0.5, 0, 0, -14), AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.new(1, 80, 0, 12),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 10,
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		TextStrokeTransparency = 0.35, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = hudLayer0,
+	})
+	local lockTag = new("TextLabel", {
+		Parent = box, BackgroundTransparency = 1,
+		Position = UDim2.new(0.5, 0, 0, -25), AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.new(1, 90, 0, 10),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "CROSSHAIR", TextSize = 8,
+		TextColor3 = ACCENT,
+		TextStrokeTransparency = 0.4, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Visible = false, ZIndex = hudLayer0,
+	})
+	local ds = new("TextLabel", {
+		Parent = box, BackgroundTransparency = 1,
+		Position = UDim2.new(0.5, 0, 1, 2), AnchorPoint = Vector2.new(0.5, 0),
+		Size = UDim2.new(1, 60, 0, 11),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 9,
+		TextColor3 = TEXT_DIM,
+		TextStrokeTransparency = 0.5, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		TextXAlignment = Enum.TextXAlignment.Center, ZIndex = hudLayer0,
+	})
+	local hpBg = new("Frame", {
+		Parent = box,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(0, -4, 0, 0),
+		Size = UDim2.new(0, 3, 1, 0),
+		BackgroundColor3 = Color3.fromRGB(30, 32, 36),
+		BackgroundTransparency = 0.25, BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	new("UIGradient", {
+		Parent = hpBg, Rotation = 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(118, 198, 120)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 200, 60)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(236, 74, 64)),
+		}),
+	})
+	local hpFill = new("Frame", {
+		Parent = hpBg,
+		Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 0, 0),
+		BackgroundColor3 = Color3.fromRGB(18, 19, 22),
+		BackgroundTransparency = 0.15, BorderSizePixel = 0, ZIndex = hudLayer0,
+	})
+	local hpText = new("TextLabel", {
+		Parent = box, BackgroundTransparency = 1,
+		Position = UDim2.new(0, -10, 0, 0), AnchorPoint = Vector2.new(1, 0),
+		Size = UDim2.fromOffset(40, 11),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 9,
+		TextColor3 = TEXT,
+		TextStrokeTransparency = 0.45, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		TextXAlignment = Enum.TextXAlignment.Right, ZIndex = hudLayer0,
+	})
+	espCells[i] = { box = box, stroke = stroke, corners = corners, name = nm, dist = ds, hpBg = hpBg, hpFill = hpFill, hpText = hpText, lock = lockTag }
+end
+local lineCells = {}
+for i = 1, LINE_POOL do
+	lineCells[i] = new("Frame", {
+		Parent = espLayer,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+		BorderSizePixel = 0, Visible = false, ZIndex = hudLayer0,
+	})
+end
+local arrowCells = {}
+for i = 1, ARROW_POOL do
+	local arrow = new("TextLabel", {
+		Parent = espLayer, BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "▲", TextSize = 14,
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		TextStrokeTransparency = 0.35, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		Visible = false, ZIndex = hudLayer0,
+	})
+	local dist = new("TextLabel", {
+		Parent = espLayer, BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(64, 11), AnchorPoint = Vector2.new(0.5, 0.5),
+		FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = 9,
+		TextColor3 = TEXT_DIM,
+		TextStrokeTransparency = 0.45, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+		Visible = false, ZIndex = hudLayer0,
+	})
+	arrowCells[i] = { arrow = arrow, dist = dist }
+end
+local chamsCache = setmetatable({}, { __mode = "k" })
+local skelCache  = setmetatable({}, { __mode = "k" })
+local visCache   = setmetatable({}, { __mode = "k" })
+local chamsCacheClear
+do
+	local function clearChams()
+		for c, h in pairs(chamsCache) do
+			if h then pcall(function() h:Destroy() end) end
+			chamsCache[c] = nil
+		end
+	end
+	chamsCacheClear = clearChams
+end
+local clearChams = chamsCacheClear
+
+local function chamFor(c)
+	local h = chamsCache[c]
+	if not h or not h.Parent then
+		h = Instance.new("Highlight")
+		h.Name = "HanamiCham"
+		pcall(function() h.Parent = c end)
+		chamsCache[c] = h
+	end
+	return h
+end
+local function visColor(visible)
+	local src = visible and VIS_COLORS or OCC_COLORS
+	local key = tostring(visible and Flags.esp_visible_color or Flags.esp_occluded_color)
+	return src[key] or (visible and VIS_COLORS.GREEN or OCC_COLORS.RED)
+end
+local function losVisible(c, pos)
+	local cam = workspace.CurrentCamera
+	if not cam or not params then return true end
+	local origin = cam.CFrame.Position
+	local hit
+	local ok = pcall(function() hit = workspace:Raycast(origin, pos - origin, params) end)
+	if not ok then return true end
+	return (not hit) or hit.Instance:IsDescendantOf(c)
+end
+local function placeLine(f, ax, ay, bx, by, col)
+	local dx, dy = bx - ax, by - ay
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 1 or len > 4000 then
+		f.Visible = false
+		return
+	end
+	f.Visible = true
+	f.Position = UDim2.fromOffset((ax + bx) * 0.5, (ay + by) * 0.5)
+	f.Size = UDim2.fromOffset(len, 1)
+	f.Rotation = math.deg(math.atan2(dy, dx))
+	f.BackgroundColor3 = col
+end
+local function skeletonLines(c)
+	local e = skelCache[c]
+	local now = os.clock()
+	if e and (now - e.at) < 2 then return e.list end
+
+	local list = {}
+	local ok, descendants = pcall(function() return c:GetDescendants() end)
+	if ok then
+		for _, m in ipairs(descendants) do
+			local isMotor
+			pcall(function() isMotor = m:IsA("Motor6D") end)
+			if isMotor and m.Part0 and m.Part1 then
+				table.insert(list, { a = m.Part0, b = m.Part1 })
+			end
+		end
+	end
+	skelCache[c] = { list = list, at = now }
+	return list
+end
+
+local lastEspAt = 0
+local function renderESP()
+	-- the layer redraws at 30 Hz; property writes are diffed so a static
+	-- frame costs nothing but the projection maths
+	local now = os.clock()
+	if now - lastEspAt < 0.033 then return end
+	lastEspAt = now
+
+	local anyEsp = Flags.esp_boxes or Flags.esp_chams or Flags.esp_skeleton
+		or Flags.esp_view_angle or Flags.esp_offscreen_arrows or Flags.esp_tracers
+
+	if not anyEsp then
+		clearChams()
+		for _, cell in ipairs(espCells) do if cell.box.Visible then cell.box.Visible = false end end
+		for _, f in ipairs(lineCells) do if f.Visible then f.Visible = false end end
+		for _, a in ipairs(arrowCells) do
+			if a.arrow.Visible then a.arrow.Visible = false end
+			if a.dist.Visible then a.dist.Visible = false end
+		end
+		return
+	end
+
+	local usedBox, usedLine, usedArrow = 0, 0, 0
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1920, 1009)
+	local cx, cy = vp.X * 0.5, vp.Y * 0.5
+
+	if cam then
+		local range = clamp(tonumber(Flags.esp_range) or 5000, 200, 8000)
+		local camPos = cam.CFrame.Position
+		local boxStyle = Flags.esp_box_type
+		local cornered = boxStyle == "Corner"
+		local filled = boxStyle == "Filled"
+		local boxOn = Flags.esp_boxes
+		local namesOn = Flags.esp_names
+		local hpOn = Flags.esp_healthbar
+		local distOn = Flags.esp_distance
+		local tracersOn = Flags.esp_tracers
+		local arrowSize = clamp(tonumber(Flags.arrow_size) or 18, 10, 40)
+		local arrowTextSize = clamp(tonumber(Flags.arrow_text_size) or 9, 7, 18)
+		local chamsOn = Flags.esp_chams
+		local chamsOccluded = Flags.esp_chams_occluded
+		local skelOn = Flags.esp_skeleton
+		local angleOn = Flags.esp_view_angle
+		local arrowsOn = Flags.esp_offscreen_arrows
+
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LocalPlayer then
+				local c = p.Character
+				local h = c and c:FindFirstChildOfClass("Humanoid")
+				if c and h and h.Health > 0 then
+					local head = c:FindFirstChild("Head")
+					local root = c:FindFirstChild("HumanoidRootPart")
+						or c:FindFirstChild("LowerTorso")
+						or c:FindFirstChild("UpperTorso")
+						or c:FindFirstChild("Torso")
+					local pivot = c:GetPivot()
+					local base = root and root.Position or pivot.Position
+					local vx, vy, vz = base.X - camPos.X, base.Y - camPos.Y, base.Z - camPos.Z
+					local dist = math.sqrt(vx * vx + vy * vy + vz * vz)
+
+					if dist <= range then
+						local visible
+						local vc = visCache[p]
+						if not head then
+							visible = false
+						elseif not vc or (now - vc.at) > 0.25 then
+							visible = losVisible(c, head.Position)
+							visCache[p] = { v = visible, at = now }
+						else
+							visible = vc.v
+						end
+						local col = visColor(visible)
+
+						if chamsOn and head then
+							local ch = chamFor(c)
+							if ch.FillColor ~= col then
+								ch.FillColor = col
+								ch.OutlineColor = col
+							end
+							local depth = chamsOccluded and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
+							if ch.DepthMode ~= depth then ch.DepthMode = depth end
+						end
+
+						local headPos = head and (head.Position + Vector3.new(0, 0.6, 0))
+							or (pivot.Position + Vector3.new(0, 2.4, 0))
+						local footPos = root and (root.Position - Vector3.new(0, 2.6, 0))
+							or (pivot.Position - Vector3.new(0, 2.9, 0))
+						local losPos = head and head.Position or (pivot.Position + Vector3.new(0, 1.5, 0))
+
+						local hs, hOn = cam:WorldToViewportPoint(headPos)
+						local fs, fOn = cam:WorldToViewportPoint(footPos)
+						local onScreen = (hOn or fOn) and hs.Z > 0 and fs.Z > 0
+
+						if onScreen then
+							local top, bottom = hs.Y, fs.Y
+							if bottom < top then top, bottom = bottom, top end
+							local bx = (hs.X + fs.X) * 0.5
+							local rawH = bottom - top
+
+							if boxOn and rawH >= 0.5 and usedBox < ESP_POOL then
+								local boxH = clamp(rawH, 20, 420)
+								local boxW = clamp(boxH * 0.52, 11, 320)
+								local mid = (top + bottom) * 0.5
+								top = mid - boxH * 0.5
+
+								if bx > -boxW and bx < vp.X + boxW and top > -boxH and top < vp.Y + boxH then
+									usedBox = usedBox + 1
+									local cell = espCells[usedBox]
+									local selected = (p == currentPlr)
+
+									cell.box.Visible = true
+
+									local px = math.floor(bx - boxW * 0.5)
+									local py = math.floor(top)
+									local pw = math.floor(boxW)
+									local ph = math.floor(boxH)
+									if cell.lx ~= px or cell.ly ~= py then
+										cell.lx, cell.ly = px, py
+										cell.box.Position = UDim2.fromOffset(px, py)
+									end
+									if cell.lw ~= pw or cell.lh ~= ph then
+										cell.lw, cell.lh = pw, ph
+										cell.box.Size = UDim2.fromOffset(pw, ph)
+									end
+
+									local thick = selected and 2 or 1
+									local trans = cornered and 1 or (selected and 0.05 or 0.4)
+									if cell.lc ~= col then
+										cell.lc = col
+										cell.stroke.Color = col
+										cell.name.TextColor3 = col
+										cell.dist.TextColor3 = col
+										cell.hpBg.BackgroundColor3 = Color3.fromRGB(30, 32, 36)
+										for _, f in ipairs(cell.corners) do f.BackgroundColor3 = col end
+									end
+									if cell.lt ~= thick then cell.lt = thick; cell.stroke.Thickness = thick end
+									if cell.ltr ~= trans then cell.ltr = trans; cell.stroke.Transparency = trans end
+
+									if cell.lcorner ~= cornered then
+										cell.lcorner = cornered
+										for _, f in ipairs(cell.corners) do f.Visible = cornered end
+									end
+
+									-- FILLED = translucent colour wash behind the figures
+									if cell.lfill ~= filled then
+										cell.lfill = filled
+										if filled then
+											cell.box.BackgroundColor3 = col
+											cell.box.BackgroundTransparency = 0.78
+										else
+											cell.box.BackgroundTransparency = 1
+										end
+									end
+									if filled and cell.lbg ~= col then
+										cell.lbg = col
+										cell.box.BackgroundColor3 = col
+									end
+
+									if cell.lname ~= p.DisplayName then
+										cell.lname = p.DisplayName
+										cell.name.Text = p.DisplayName
+									end
+									cell.name.Visible = namesOn
+
+									local dtext = ""
+									if distOn then dtext = string.format("%dm", math.floor(dist + 0.5)) end
+									if cell.ldist ~= dtext then
+										cell.ldist = dtext
+										cell.dist.Text = dtext
+									end
+									cell.dist.Visible = distOn
+
+									if cell.lsel ~= selected then
+										cell.lsel = selected
+										cell.lock.Visible = selected
+									end
+
+									local frac = clamp(h.Health / math.max(h.MaxHealth, 1), 0, 1)
+									local pct = string.format("%d%%", math.floor(frac * 100 + 0.5))
+									if cell.lpct ~= pct then
+										cell.lpct = pct
+										cell.hpText.Text = pct
+										cell.hpFill.Size = UDim2.fromScale(1, 1 - frac)
+									end
+									cell.hpBg.Visible = hpOn
+									cell.hpFill.Visible = hpOn
+									cell.hpText.Visible = hpOn
+
+									-- tracer: line from bottom-centre of the screen to this box
+									if tracersOn and usedLine < LINE_POOL then
+										usedLine = usedLine + 1
+										placeLine(lineCells[usedLine], cx, vp.Y, bx, py + ph, col)
+									end
+								end
+							elseif arrowsOn and usedArrow < ARROW_POOL then
+								local adx, ady = hs.X - cx, hs.Y - cy
+								if hs.Z <= 0 then adx, ady = -adx, -ady end
+								local m = math.sqrt(adx * adx + ady * ady)
+								if m > 1 then
+									adx, ady = adx / m, ady / m
+									local rad = math.min(vp.X, vp.Y) * 0.40
+									local ax, ay = cx + adx * rad, cy + ady * rad
+									usedArrow = usedArrow + 1
+									local a = arrowCells[usedArrow]
+									local akey = arrowSize * 1000 + arrowTextSize
+									if a.key ~= akey then
+										a.key = akey
+										a.arrow.Size = UDim2.fromOffset(arrowSize, arrowSize)
+										a.arrow.TextSize = math.floor(arrowSize * 0.78)
+										a.dist.TextSize = arrowTextSize
+									end
+									a.arrow.Visible = true
+									a.arrow.Position = UDim2.fromOffset(ax, ay)
+									a.arrow.Rotation = math.deg(math.atan2(ady, adx)) + 90
+									a.arrow.TextColor3 = col
+									a.dist.Visible = true
+									local off = arrowSize * 0.5 + 8
+									a.dist.Position = UDim2.fromOffset(ax + adx * off, ay + ady * off)
+									a.dist.Text = string.format("%dm", math.floor(dist + 0.5))
+									a.dist.TextColor3 = col
+								end
+							end
+
+							if onScreen and dist <= 1600 then
+								if skelOn then
+									for _, seg in ipairs(skeletonLines(c)) do
+										if usedLine >= LINE_POOL then break end
+										local a = cam:WorldToViewportPoint(seg.a.Position)
+										local b = cam:WorldToViewportPoint(seg.b.Position)
+										if a.Z > 0 and b.Z > 0 then
+											usedLine = usedLine + 1
+											placeLine(lineCells[usedLine], a.X, a.Y, b.X, b.Y, col)
+										end
+									end
+								end
+								if angleOn and usedLine < LINE_POOL then
+									local look = root and root.CFrame.LookVector or pivot.LookVector
+									local a = cam:WorldToViewportPoint(losPos)
+									local b = cam:WorldToViewportPoint(losPos + look * 12)
+									if a.Z > 0 and b.Z > 0 then
+										usedLine = usedLine + 1
+										placeLine(lineCells[usedLine], a.X, a.Y, b.X, b.Y, ACCENT)
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	for i = usedBox + 1, ESP_POOL do
+		local cell = espCells[i]
+		if cell.box.Visible then
+			cell.box.Visible = false
+			cell.lx, cell.ly, cell.lw, cell.lh = nil, nil, nil, nil
+			cell.lc, cell.lt, cell.ltr, cell.lcorner, cell.lsel = nil, nil, nil, nil, nil
+			cell.lname, cell.ldist, cell.lpct = nil, nil, nil
+			cell.lfill, cell.lbg = nil, nil
+		end
+	end
+	for i = usedLine + 1, LINE_POOL do
+		if lineCells[i].Visible then lineCells[i].Visible = false end
+	end
+	for i = usedArrow + 1, ARROW_POOL do
+		local a = arrowCells[i]
+		if a.arrow.Visible then a.arrow.Visible = false end
+		if a.dist.Visible then a.dist.Visible = false end
+	end
+
+	if not Flags.esp_chams then clearChams() end
+end
+-- ─── target resolution: pinned > forced > crosshair (never walls-check) ─────
+local function targetRange()
+	return clamp(tonumber(Flags.target_range) or 5000, 500, 8000)
+end
+local function rayTarget()
+	local cam = workspace.CurrentCamera
+	if not cam or not params then return nil end
+
+	local hit
+	local ok = pcall(function()
+		hit = workspace:Raycast(cam.CFrame.Position, cam.CFrame.LookVector * targetRange(), params)
+	end)
+	if not ok or not hit then return nil end
+	-- camera sitting inside a model is not a target
+	if (hit.Position - cam.CFrame.Position).Magnitude < 2 then return nil end
+
+	local node = hit.Instance
+	while node and node ~= workspace do
+		if node:IsA("Model") then
+			local h = node:FindFirstChildOfClass("Humanoid")
+			if h and h.Health > 0 and node ~= char and not string.find(node.Name, LocalPlayer.Name, 1, true) then
+				return node, h, hit.Position
+			end
+		end
+		node = node.Parent
+	end
+	return nil
+end
+local function screenTarget()
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+
+	local vp = cam.ViewportSize
+	local cx, cy = vp.X * 0.5, vp.Y * 0.5
+	local best, bestPx, bestPos
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer then
+			local c = p.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if c and h and h.Health > 0 and c ~= char then
+				local root = c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head")
+				local head = c:FindFirstChild("Head")
+				local pivot = c:GetPivot()
+				local pos = root and root.Position or pivot.Position
+				local aim = head and head.Position or (pivot.Position + Vector3.new(0, 1.4, 0))
+				local dist = (pos - cam.CFrame.Position).Magnitude
+				if dist > 2 and dist <= targetRange() then
+					local ok, sp, on = pcall(function()
+						local s, o = cam:WorldToViewportPoint(aim)
+						return s, o
+					end)
+					if ok and on and sp.Z > 0 then
+						local px = math.sqrt((sp.X - cx) ^ 2 + (sp.Y - cy) ^ 2)
+						if not bestPx or px < bestPx then
+							best, bestPx = c, px
+							bestPos = aim
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if not best then return nil end
+	return best, best:FindFirstChildOfClass("Humanoid"), bestPos
+end
+local function crosshairTarget()
+	local m, h, pos = rayTarget()
+	if m then return m, h, pos end
+	return screenTarget()
+end
+local function targetName(model)
+	local plr = Players:GetPlayerFromCharacter(model)
+	if plr then return plr.DisplayName end
+	return model.Name
+end
+
+-- ─── staff panel update ────────────────────────────────────────────────────
+local function updateStaff()
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		local st = staffCache[p]
+		if st and st.tag then
+			table.insert(list, { plr = p, st = st })
+		end
+	end
+	table.sort(list, function(a, b)
+		local ar, br = a.st.rank or 0, b.st.rank or 0
+		if ar ~= br then return ar > br end
+		return a.plr.Name < b.plr.Name
+	end)
+
+	setText(staffCount, tostring(#list))
+
+	for i = 1, STAFF_ROWS do
+		local r = staffRows[i]
+		local e = list[i]
+		if e then
+			r.row.Visible = true
+			setText(r.name, e.plr.DisplayName)
+			setText(r.tag, e.st.tag)
+			r.tag.TextColor3 = ((e.st.rank or 0) >= 5) and C_BAD or C_STAFF
+			r.dot.BackgroundColor3 = ((e.st.rank or 0) >= 5) and C_BAD or C_STAFF
+			r.dot.Visible = true
+			r.name.TextColor3 = ((e.st.rank or 0) >= 5) and C_BAD or TEXT
+		elseif i == 1 then
+			r.row.Visible = true
+			setText(r.name, "NONE DETECTED")
+			r.name.TextColor3 = TEXT_FAINT
+			setText(r.tag, "")
+			r.dot.Visible = false
+		else
+			r.row.Visible = false
+		end
+	end
+
+	local any = #list > 0
+	local shell = staffPanel
+	if shell then
+		shell.BackgroundColor3 = any and C_STAFF or OUTLINE
+	end
+end
+
+-- ─── inventory panel update ────────────────────────────────────────────────
+local invCacheKey, invCacheAt = nil, 0
+local invCacheRes, invCacheDep, invCacheCarried = {}, {}, {}
+
+local function updateInventory(plr, force)
+	local key = plr and plr.Name or "ME"
+
+	local now = os.clock()
+	local res, dep, carried
+	if not force and invCacheKey == key and (now - invCacheAt) < 1.0 then
+		res, dep, carried = invCacheRes, invCacheDep, invCacheCarried
+	else
+		res, dep, carried = readInv(plr)
+		invCacheKey = key
+		invCacheRes, invCacheDep, invCacheCarried = res, dep, carried
+		invCacheAt = now
+	end
+
+	invOwnerName = (plr == nil or plr == LocalPlayer) and "YOU" or plr.DisplayName
+	setText(invOwner, invOwnerName)
+
+	local ownerPin = (plr ~= nil and plr ~= LocalPlayer) and plr or nil
+	local shownRows = renderInvList(res, dep, carried, ownerPin)
+
+	invKinds, invTotal = #res + #dep + #(carried or {}), 0
+	for _, e in ipairs(res) do invTotal = invTotal + e.count end
+	for _, e in ipairs(dep) do invTotal = invTotal + e.count end
+
+	if invKinds == 0 then
+		setText(invSummary, "NOTHING CARRIED")
+	elseif shownRows < invKinds then
+		setText(invSummary, string.format("%d KINDS  ·  %d ITEMS  ·  SCROLL", invKinds, invTotal))
+	else
+		setText(invSummary, string.format("%d KINDS  ·  %d ITEMS", invKinds, invTotal))
+	end
+end
+
+-- ─── game belt mirror ──────────────────────────────────────────────────────
+local function getBelt()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local inv = pg and pg:FindFirstChild("InventoryGui")
+	local layout = inv and inv:FindFirstChild("Layout")
+	return layout and layout:FindFirstChild("Belt")
+end
+local function readSlot(i)
+	local belt = getBelt()
+	local node = belt and belt:FindFirstChild("Slot" .. i)
+	if not node then return nil end
+
+	local d = { node = node, img = "", cond = nil, active = false, broken = false }
+
+	local vp = node:FindFirstChildOfClass("ViewportFrame")
+	local icon = vp and vp:FindFirstChild("IconPhoto")
+	if icon then
+		d.img = icon.Image
+		d.rect = icon.ImageRectOffset
+	end
+
+	local c = node:FindFirstChild("Condition")
+	if c and c.Visible then
+		local fill = c:FindFirstChild("Frame")
+		if fill then d.cond = fill.Size.X.Scale end
+	end
+
+	local br = node:FindFirstChild("Broken")
+	if br then d.broken = br.Visible end
+
+	d.active = node.BackgroundTransparency < 0.4
+	return d
+end
+local function renderBelt()
+	for i = 1, SLOTS do
+		local d = i <= BELT_SLOTS and readSlot(i) or nil
+		slotCache[i] = d
+		local s = slots[i]
+
+		if d and d.img ~= "" then
+			if s.img.Image ~= d.img then s.img.Image = d.img end
+			s.img.ImageRectOffset = d.rect
+			s.img.ImageRectSize = Vector2.new(256, 256)
+			s.img.ImageColor3 = d.broken and C_BAD or Color3.new(1, 1, 1)
+			s.img.Visible = true
+		else
+			s.img.Visible = false
+		end
+
+		if d and d.cond then
+			s.condBg.Visible = true
+			s.condFill.Visible = true
+			s.condFill.Size = UDim2.new(clamp(d.cond, 0, 1), 0, 1, 0)
+			s.condFill.BackgroundColor3 = hpColor(d.cond)
+		else
+			s.condBg.Visible = false
+			s.condFill.Visible = false
+		end
+
+		local active = d and d.active
+		s.stroke.Color = active and ACCENT or Color3.fromRGB(255, 255, 255)
+		s.stroke.Thickness = active and 2 or 1
+		s.stroke.Transparency = active and 0 or 0.5
+		s.frame.BackgroundTransparency = active and 0.08 or 0.3
+		s.frame.BackgroundColor3 = active and INLINE or BODY
+		s.num.TextColor3 = (d and d.img ~= "") and TEXT_DIM or TEXT_FAINT
+	end
+end
+local function applyBeltVisibility()
+	local belt = getBelt()
+	if not belt then return end
+	local want = not Flags.hide_game_belt
+	if belt.Visible ~= want then belt.Visible = want end
+end
+
+-- ─── game HUD chrome (kill feed, status, key hints, top bar, UI scale) ─────
+local GAME_HUD = { "StatusHud", "KillFeedGui", "KeyHints" }
+local gameScaleBase
+local function applyGameHud()
+	local pg
+	pcall(function() pg = LocalPlayer:FindFirstChild("PlayerGui") end)
+	if not pg then return end
+
+	local want = not Flags.hide_game_hud
+	for _, name in ipairs(GAME_HUD) do
+		local g = pg:FindFirstChild(name)
+		if g then
+			local isGui, isObj
+			pcall(function() isGui = g:IsA("ScreenGui") end)
+			pcall(function() isObj = g:IsA("GuiObject") end)
+			if isGui then
+				if g.Enabled ~= want then g.Enabled = want end
+			elseif isObj then
+				if g.Visible ~= want then g.Visible = want end
+			end
+		end
+	end
+
+	if StarterGui then
+		pcall(function()
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Health, not Flags.hide_game_hud)
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, not Flags.hide_game_hud)
+		end)
+	end
+
+	local top = pg:FindFirstChild("TopRowGui")
+	if top then
+		local v = not Flags.hide_top_bar
+		local isGui, isObj
+		pcall(function() isGui = top:IsA("ScreenGui") end)
+		pcall(function() isObj = top:IsA("GuiObject") end)
+		if isGui then
+			if top.Enabled ~= v then top.Enabled = v end
+		elseif isObj then
+			if top.Visible ~= v then top.Visible = v end
+		end
+	end
+
+	local inv = pg:FindFirstChild("InventoryGui")
+	local layout = inv and inv:FindFirstChild("Layout")
+	local us = layout and layout:FindFirstChildOfClass("UIScale")
+	if us then
+		if not gameScaleBase then gameScaleBase = us.Scale end
+		local wantScale = gameScaleBase * clamp(tonumber(Flags.game_ui_scale) or 1, 0.6, 1.4)
+		if math.abs(us.Scale - wantScale) > 0.001 then us.Scale = wantScale end
+	end
+end
+-- clocks for the throttled updates
+local slotClock, beltClock, staffClock, invClockTick = 0, 0, 0, 0
+
+-- ─── flags -> panel state (runs on toggles + config load via syncs) ─────────
+local function panelAlpha()
+	return 1 - clamp(tonumber(Flags.panel_opacity) or 72, 30, 100) / 100
+end
+local function applyHudFlags()
+	pcall(function() staffPanelInner.BackgroundTransparency = panelAlpha() end)
+	pcall(function() invPanelInner.BackgroundTransparency = panelAlpha() end)
+	pcall(function() card.BackgroundTransparency = panelAlpha() end)
+	pcall(function() staffPanel.Visible = Flags.staff_detector == true end)
+	pcall(function() invPanel.Visible = Flags.inventory_viewer == true end)
+	if not Flags.target_info_viewer then
+		shown = false
+		pcall(function() card.GroupTransparency = 1 end)
+	end
+	pcall(applyBeltLayout)
+	pcall(applyBeltVisibility)
+	pcall(applyGameHud)
+end
+syncs[#syncs + 1] = applyHudFlags
+pcall(applyHudFlags) -- boot-time: sized/visible per saved config defaults
+
+-- ─── main loop ───────────────────────────────────────────────────────────────
+if RunServiceE and RunServiceE.RenderStepped then
+	trackConnection(RunServiceE.RenderStepped:Connect(function(dt)
+		if not lifecycle.alive or unloaded then return end
+
+		-- damage vignette only; no numeric self-health readout
+		if hum then
+			local hp = hum.Health
+			local max = math.max(hum.MaxHealth, 1)
+			local frac = clamp(hp / max, 0, 1)
+			if hp < lastHp - 0.01 then flash = 1 end
+			lastHp = hp
+			flash = math.max(0, flash - dt * 2.5)
+			local low = clamp((0.3 - frac) / 0.3, 0, 1)
+			local a = clamp(low * 0.6 + flash * 0.5, 0, 0.9)
+			for _, f in ipairs(vig) do f.BackgroundTransparency = 1 - a end
+		end
+
+		-- own weapon
+		local equipped = char and char:FindFirstChildOfClass("Tool")
+		if equipped then
+			weaponName.Visible = true
+			setText(weaponName, string.upper(equipped.Name))
+			local sheet, off = iconFor(equipped.Name)
+			setIcon(ownIcon, sheet, off)
+			local cond = toolCondition(equipped)
+			if cond then
+				condNum.Visible = true
+				condBarBg.Visible = true
+				setText(condNum, string.format("%d%%", math.floor(cond + 0.5)))
+				condNum.TextColor3 = hpColor(cond / 100)
+				condBarFill.Size = UDim2.new(clamp(cond / 100, 0, 1), 0, 1, 0)
+				condBarFill.BackgroundColor3 = condNum.TextColor3
+			else
+				condNum.Visible = false
+				condBarBg.Visible = false
+			end
+		else
+			weaponName.Visible = false
+			ownIcon.Visible = false
+			condNum.Visible = false
+			condBarBg.Visible = false
+		end
+
+		-- target resolution: pinned > forced > crosshair
+		local wantTarget = Flags.target_info_viewer or Flags.inventory_viewer or Flags.esp_boxes
+		local model, thum, hitPos
+
+		if pinned then
+			model = pinned
+			thum = pinned:FindFirstChildOfClass("Humanoid")
+			local root = pinned:FindFirstChild("HumanoidRootPart") or pinned:FindFirstChild("Head")
+			hitPos = root and root.Position or pinned:GetPivot().Position
+			if not thum or thum.Health <= 0 then
+				pinned = nil
+				model, thum, hitPos = nil, nil, nil
+			end
+		end
+
+		if not model and forced then
+			model = forced
+			thum = forced:FindFirstChildOfClass("Humanoid")
+			local root = forced:FindFirstChild("HumanoidRootPart") or forced:FindFirstChild("Head")
+			hitPos = root and root.Position or forced:GetPivot().Position
+		end
+
+		if not model and wantTarget then
+			model, thum, hitPos = crosshairTarget()
+		end
+
+		currentModel = model
+		currentPlr = model and Players:GetPlayerFromCharacter(model) or nil
+
+		-- keep the panel on the last target briefly so it does not flicker back to YOU
+		if currentPlr then
+			lastInvPlr = currentPlr
+			lastInvAt = os.clock()
+		end
+		invPlr = currentPlr
+			or ((lastInvPlr and (os.clock() - lastInvAt) < 1.5) and lastInvPlr)
+			or LocalPlayer
+
+		if model and thum and Flags.target_info_viewer then
+			local cam = workspace.CurrentCamera
+			if not shown then
+				shown = true
+				card.GroupTransparency = 1
+				card.Position = UDim2.new(0.5, 0, 0, CARD_OFF)
+				tween(card, { GroupTransparency = 0, Position = UDim2.new(0.5, 0, 0, CARD_REST) }, 0.18, Enum.EasingStyle.Quad)
+			end
+
+			setText(tName, targetName(model))
+			setText(tHp, string.format("%d/%d HP", math.floor(thum.Health + 0.5), math.floor(thum.MaxHealth + 0.5)))
+
+			local dist = 0
+			if cam and hitPos then
+				dist = math.floor((hitPos - cam.CFrame.Position).Magnitude + 0.5)
+			end
+			setText(tDist, dist .. "m")
+
+			local tfrac = clamp(thum.Health / math.max(thum.MaxHealth, 1), 0, 1)
+			tBarFill.Size = UDim2.new(tfrac, 0, 1, 0)
+			tBarFill.BackgroundColor3 = hpColor(tfrac)
+
+			local theirTool = model:FindFirstChildOfClass("Tool")
+			if theirTool then
+				setText(tWeapon, string.upper(theirTool.Name))
+				tWeapon.TextColor3 = TEXT
+				local sheet, off = iconFor(theirTool.Name)
+				setIcon(eqIcon, sheet, off)
+				local c = toolCondition(theirTool)
+				if c then
+					setText(tCond, string.format("%d%%", math.floor(c + 0.5)))
+					tCond.TextColor3 = hpColor(c / 100)
+				else
+					setText(tCond, "")
+				end
+			else
+				setText(tWeapon, "UNARMED")
+				tWeapon.TextColor3 = TEXT_FAINT
+				eqIcon.Visible = false
+				setText(tCond, "")
+			end
+
+			-- armour: icons only, condition bar when the game exposes one
+			local pieces = armorPieces(model)
+			for i = 1, 12 do
+				local cell = armorCells[i]
+				local piece = pieces[i]
+				if piece then
+					cell.cell.Visible = true
+					local sheet, off = iconFor((string.gsub(piece.Name, "^Armor_", "")))
+					setIcon(cell.icon, sheet, off)
+					local cond = armorCond(piece, currentPlr)
+					if cond then
+						cell.bg.Visible = true
+						cell.fill.Size = UDim2.fromScale(clamp(cond / 100, 0, 1), 1)
+						cell.fill.BackgroundColor3 = hpColor(cond / 100)
+					else
+						cell.bg.Visible = false
+					end
+				else
+					cell.cell.Visible = false
+				end
+			end
+			armorNone.Visible = (#pieces == 0)
+
+			-- their hot bar: tools in their Backpack
+			local bp = currentPlr and currentPlr:FindFirstChildOfClass("Backpack")
+			local carried = {}
+			if bp then
+				for _, tool in ipairs(bp:GetChildren()) do
+					local isTool
+					pcall(function() isTool = tool:IsA("Tool") end)
+					if isTool and #carried < 6 then table.insert(carried, tool) end
+				end
+			end
+			for i = 1, 6 do
+				local cell = hotCells[i]
+				local tool = carried[i]
+				if tool then
+					local sheet, off = iconFor(tool.Name)
+					setIcon(cell.icon, sheet, off)
+					setText(cell.name, string.upper(tool.Name))
+					cell.name.TextColor3 = TEXT
+					cell.cell.BackgroundTransparency = 0.22
+				else
+					cell.icon.Visible = false
+					setText(cell.name, "")
+					cell.cell.BackgroundTransparency = 0.55
+				end
+			end
+
+			local downed = model:GetAttribute("Downed")
+			tDowned.Visible = downed == true
+
+			local st = currentPlr and staffCache[currentPlr]
+			if st and st.tag then
+				tName.TextColor3 = C_STAFF
+				accentBar.BackgroundColor3 = C_STAFF
+			else
+				tName.TextColor3 = TEXT
+				accentBar.BackgroundColor3 = ACCENT
+			end
+
+			accentBar.BackgroundTransparency = 0.25 + 0.35 * math.sin(os.clock() * 6)
+		elseif shown then
+			shown = false
+			tween(card, { GroupTransparency = 1, Position = UDim2.new(0.5, 0, 0, CARD_OFF) }, 0.12, Enum.EasingStyle.Quad)
+		end
+
+		renderESP()
+
+		-- inventory, 4 Hz
+		invClockTick = invClockTick + dt
+		if invClockTick >= 0.25 then
+			invClockTick = 0
+			if Flags.inventory_viewer then
+				updateInventory(invPlr, false)
+			end
+		end
+
+		-- belt, 5 Hz
+		slotClock = slotClock + dt
+		if slotClock >= 0.2 then
+			slotClock = 0
+			renderBelt()
+		end
+
+		-- staff, 2 Hz
+		staffClock = staffClock + dt
+		if staffClock >= 0.5 then
+			staffClock = 0
+			if Flags.staff_detector then
+				updateStaff()
+			end
+		end
+
+		-- belt visibility + game HUD chrome, 1 Hz
+		beltClock = beltClock + dt
+		if beltClock >= 1 then
+			beltClock = 0
+			pcall(applyBeltVisibility)
+			if Flags.hide_game_hud or Flags.hide_top_bar or (tonumber(Flags.game_ui_scale) or 1) ~= 1 then
+				pcall(applyGameHud)
+			end
+		end
+	end))
+end
+-- ─── export for the menu's Item Finder section + small debug surface ────────
+HanamiFinder.search = runFinder
+HanamiFinder.results = function() return finderResults end
+HanamiFinder.itemCount = ITEM_COUNT
+HanamiFinder.iconFor = iconFor
+HanamiFinder.enabled = function() return Flags.item_finder == true end
+HanamiFinder.pin = function(plrOrName)
+	local target
+	if type(plrOrName) == "userdata" then
+		target = plrOrName
+	else
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p.Name == plrOrName or p.DisplayName == plrOrName then
+				target = p
+				break
+			end
+		end
+	end
+	local c = target and target.Character
+	if c then pinned = c end
+	return c ~= nil
+end
+HanamiFinder.unpin = function() pinned = nil end
+
+do
+	local genvOk, genv = pcall(function() return (getgenv and getgenv()) or _G end)
+	if genvOk and genv then
+		pcall(function()
+			genv.HanamiHUD = {
+				Force = function(name)
+					forced = nil
+					if not name then return nil end
+					for _, p in ipairs(Players:GetPlayers()) do
+						if p.Name == name or p.DisplayName == name then forced = p.Character break end
+					end
+					if not forced then
+						for _, p in ipairs(Players:GetPlayers()) do
+							if string.find(string.lower(p.Name), string.lower(name)) then forced = p.Character break end
+						end
+					end
+					return forced and forced.Name or nil
+				end,
+				Pin = function(name)
+					pinned = nil
+					if not name then return nil end
+					for _, p in ipairs(Players:GetPlayers()) do
+						if p.Name == name or p.DisplayName == name then pinned = p.Character break end
+					end
+					if not pinned then
+						for _, p in ipairs(Players:GetPlayers()) do
+							if string.find(string.lower(p.Name), string.lower(name)) then pinned = p.Character break end
+						end
+					end
+					return pinned and pinned.Name or nil
+				end,
+				Clear = function() forced = nil; pinned = nil end,
+				Status = function()
+					local staffN = 0
+					for _, st in pairs(staffCache) do
+						if st.tag then staffN = staffN + 1 end
+					end
+					return {
+						shown = shown,
+						name = tName.Text,
+						hp = tHp.Text,
+						dist = tDist.Text,
+						weapon = tWeapon.Text,
+						cond = tCond.Text,
+						armor = tostring(#armorPieces(currentModel)),
+						inv = invKinds,
+						invTotal = invTotal,
+						invOwner = invOwnerName,
+						staff = staffN,
+						pinned = pinned and pinned.Name or "",
+						finder = #finderResults,
+						items = ITEM_COUNT,
+					}
+				end,
+				ESPStats = function()
+					local boxes, lines, arrows = 0, 0, 0
+					for i = 1, ESP_POOL do if espCells[i].box.Visible then boxes = boxes + 1 end end
+					for i = 1, LINE_POOL do if lineCells[i].Visible then lines = lines + 1 end end
+					for i = 1, ARROW_POOL do if arrowCells[i].arrow.Visible then arrows = arrows + 1 end end
+					return { boxes = boxes, lines = lines, arrows = arrows }
+				end,
+			}
+		end)
+	end
+end
+
+-- ============ end embedded HUD module ============
+end)() -- end embedded HUD module closure
 
 -- ============ window visibility animation ============
 local function showWindow()
@@ -2410,11 +4585,24 @@ do
 	makeToggle(s1, "Health bar", "esp_healthbar")
 	makeToggle(s1, "Names", "esp_names")
 
+	local s3 = makeSection(colL, "Overlay")
+	makeToggle(s3, "Skeleton", "esp_skeleton")
+	makeToggle(s3, "View angle", "esp_view_angle")
+	makeToggle(s3, "Offscreen arrows", "esp_offscreen_arrows")
+
 	local s2 = makeSection(colR, "Render")
 	makeToggle(s2, "Distance", "esp_distance")
 	makeToggle(s2, "Tracers", "esp_tracers")
 	makeToggle(s2, "Chams", "esp_chams")
-	makeLabel(s2, "Drawing logic is not included — flags hold state for your own renderer.")
+	makeToggle(s2, "Chams occluded", "esp_chams_occluded")
+	makeDropdown(s2, "Visible color", "esp_visible_color", { "GREEN", "LIME", "CYAN", "WHITE" })
+	makeDropdown(s2, "Occluded color", "esp_occluded_color", { "RED", "ORANGE", "PINK", "YELLOW" })
+
+	local s4 = makeSection(colR, "Ranges")
+	makeSlider(s4, "ESP range", "esp_range", 200, 8000, 250, "m")
+	makeSlider(s4, "Arrow size", "arrow_size", 10, 40, 2, "px")
+	makeSlider(s4, "Arrow text", "arrow_text_size", 7, 18, 1, "px")
+	makeLabel(s4, "ESP is live (embedded module): boxes, health strips, names, range rings, tracers from the bottom-centre, chams, skeleton and offscreen arrows.")
 end
 
 -- ---- World Visuals ----
@@ -2441,6 +4629,14 @@ do
 	makeSlider(s1, "Extra studs (1–10)", "speed_studs", 1, 10, 1, " studs")
 	makeToggle(s1, "Spider", "spider")
 
+	local hudSec = makeSection(colL, "Game HUD")
+	makeToggle(hudSec, "Hide game belt", "hide_game_belt")
+	makeToggle(hudSec, "Hide game HUD", "hide_game_hud")
+	makeToggle(hudSec, "Hide top bar", "hide_top_bar")
+	makeSlider(hudSec, "Hotbar scale", "hotbar_scale", 0.7, 2.2, 0.05, "x")
+	makeSlider(hudSec, "Hotbar lift", "hotbar_lift", 0, 160, 2, "px")
+	makeSlider(hudSec, "Game UI scale", "game_ui_scale", 0.6, 1.4, 0.05, "x")
+
 	local s2 = makeSection(colR, "Camera")
 	makeToggle(s2, "Freecam", "freecam")
 	makeLabel(s2, "Speed is capped to 1–10 extra studs. Behavior is yours to wire via Hanami.OnFlag.")
@@ -2449,7 +4645,206 @@ do
 	makeToggle(s3, "Target Info Viewer", "target_info_viewer")
 	makeToggle(s3, "Inventory Viewer", "inventory_viewer")
 	makeToggle(s3, "Staff detector", "staff_detector")
-	makeLabel(s3, "Embeds ship in a future drop. These toggles arm now; the modules attach via Hanami.OnFlag when they land.")
+	makeSlider(s3, "Target range", "target_range", 500, 8000, 250, "m")
+	makeSlider(s3, "Panel opacity", "panel_opacity", 30, 100, 1, "%")
+	makeLabel(s3, "Live overlays from the embedded HUD module — they pin to the screen edges and theme with the menu.")
+
+	local s5 = makeSection(colR, "Item Finder")
+	local finderOutline = new("Frame", {
+		Parent = s5,
+		Size = UDim2.new(1, 0, 0, 24),
+		BackgroundColor3 = OUTLINE,
+		BorderSizePixel = 0,
+		LayoutOrder = nextRow(),
+	})
+	local finderBox = new("TextBox", {
+		Parent = finderOutline,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BackgroundColor3 = BTN_BOTTOM,
+		BorderSizePixel = 0,
+		Text = "",
+		PlaceholderText = "Item name, comma separated…",
+		PlaceholderColor3 = TEXT_FAINT,
+		TextColor3 = TEXT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 12,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	gradientV(finderBox, BTN_TOP, BTN_BOTTOM)
+	new("UIPadding", { Parent = finderBox, PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) })
+	makeLabel(s5, "2+ characters — “axe, plank” finds either. Searches every player's attributes and backpacks. Click a result to pin that player in the Target Info Viewer.")
+
+	local finderList = new("ScrollingFrame", {
+		Parent = s5,
+		Size = UDim2.new(1, 0, 0, 148),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = TEXT_FAINT,
+		ScrollBarImageTransparency = 0.4,
+		ClipsDescendants = true,
+		LayoutOrder = nextRow(),
+	})
+	new("UIListLayout", { Parent = finderList, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) })
+	local findRows = {}
+	for i = 1, 12 do
+		local row = new("Frame", {
+			Parent = finderList,
+			Size = UDim2.new(1, 0, 0, 18),
+			BackgroundTransparency = 1,
+			LayoutOrder = i,
+			Visible = false,
+		})
+		local icon = new("ImageLabel", {
+			Parent = row,
+			Size = UDim2.fromOffset(16, 16),
+			Position = UDim2.fromOffset(0, 1),
+			BackgroundTransparency = 1,
+			Image = "",
+			ScaleType = Enum.ScaleType.Stretch,
+			Visible = false,
+		})
+		local nm = new("TextLabel", {
+			Parent = row,
+			Position = UDim2.fromOffset(22, 0),
+			Size = UDim2.new(1, -122, 0, 18),
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = TEXT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		local ct = new("TextLabel", {
+			Parent = row,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -88, 0, 0),
+			Size = UDim2.fromOffset(60, 18),
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = ACCENT,
+			FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 10,
+			TextXAlignment = Enum.TextXAlignment.Right,
+		})
+		local owner = new("TextLabel", {
+			Parent = row,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, 0, 0, 0),
+			Size = UDim2.fromOffset(82, 18),
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = TEXT_DIM,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 10,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+		local hit = new("TextButton", {
+			Parent = row,
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = "",
+			AutoButtonColor = false,
+			ZIndex = 2,
+		})
+		findRows[i] = { row = row, icon = icon, name = nm, count = ct, owner = owner, target = nil, hit = hit }
+	end
+	for i, entry in ipairs(findRows) do
+		entry.hit.MouseButton1Click:Connect(function()
+			local t = entry.target
+			if t and HanamiFinder.pin(t) then
+				pcall(function()
+					Hanami.Notify("Item finder", "Pinned — Target Info Viewer stays on them", 2)
+				end)
+			end
+		end)
+	end
+	local finderSummary = new("TextLabel", {
+		Parent = s5,
+		Size = UDim2.new(1, 0, 0, 14),
+		BackgroundTransparency = 1,
+		Text = "Enable Item finder to search.",
+		TextColor3 = TEXT_FAINT,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextSize = 10,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = nextRow(),
+	})
+
+	local function clearFinderRows()
+		for _, r in ipairs(findRows) do
+			r.row.Visible = false
+			r.target = nil
+		end
+	end
+	local function refreshFinderRows()
+		local res = (HanamiFinder.results and HanamiFinder.results()) or {}
+		for i = 1, 12 do
+			local r = findRows[i]
+			local e = res[i]
+			if e then
+				r.row.Visible = true
+				local sheet, off = e.meta and e.meta.sheet, e.meta and e.meta.offset
+				if sheet then
+					r.icon.Image = sheet
+					r.icon.ImageRectOffset = off
+					r.icon.ImageRectSize = Vector2.new(256, 256)
+					r.icon.Visible = true
+				else
+					r.icon.Visible = false
+				end
+				r.name.Text = tostring((e.meta and e.meta.display) or "?")
+				r.count.Text = "×" .. tostring(e.count)
+				r.owner.Text = e.plr and tostring(e.plr.DisplayName or e.plr.Name) or ""
+				r.target = e.plr
+			else
+				r.row.Visible = false
+				r.target = nil
+			end
+		end
+		local q = finderBox.Text or ""
+		if #q < 2 then
+			clearFinderRows()
+			finderSummary.Text = "Type at least 2 characters…"
+		elseif #res == 0 then
+			clearFinderRows()
+			finderSummary.Text = "No matches."
+		else
+			local extra = #res - 12
+			finderSummary.Text = (extra > 0) and ("Showing 12 of " .. #res .. " — click a row to pin that player.") or ("" .. #res .. " match(es) — click a row to pin that player.")
+		end
+	end
+	local findGen = 0
+	finderBox:GetPropertyChangedSignal("Text"):Connect(function()
+		if not Flags.item_finder then
+			clearFinderRows()
+			finderSummary.Text = "Item finder is disabled — toggle it on above."
+			return
+		end
+		findGen = findGen + 1
+		local gen = findGen
+		HanamiFinder.search(finderBox.Text)
+		task.delay(0.3, function()
+			if gen == findGen then
+				refreshFinderRows()
+			end
+		end)
+	end)
+	syncs[#syncs + 1] = function()
+		if not Flags.item_finder then
+			clearFinderRows()
+			finderSummary.Text = "Item finder is disabled — toggle it on above."
+		else
+			refreshFinderRows()
+		end
+	end
 end
 
 -- ============ Settings ============
