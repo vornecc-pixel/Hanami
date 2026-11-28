@@ -607,12 +607,7 @@ local function loadConfig(name)
 	if not ok or type(data) ~= "table" then
 		return false, "corrupt config"
 	end
-	for k, v in pairs(DEFAULTS) do
-		Flags[k] = data[k] ~= nil and data[k] or v
-	end
-	for _, sync in ipairs(syncs) do
-		pcall(sync)
-	end
+	HanamiConfig.applyConfigData(data)
 	return true
 end
 
@@ -647,6 +642,127 @@ local function deleteConfig(name)
 	end
 end
 Hanami.DeleteConfig = deleteConfig
+
+-- import/export + autoload + flag counting; global table to stay under the
+-- main-chunk local limit
+HanamiConfig = (function()
+	local AUTOLOAD_PATH = FOLDER .. "/.autoload"
+	local memoryAutoload = nil
+	local function applyConfigData(data)
+		for k, v in pairs(DEFAULTS) do
+			Flags[k] = data[k] ~= nil and data[k] or v
+		end
+		for _, sync in ipairs(syncs) do
+			pcall(sync)
+		end
+	end
+	local EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true }
+	local function countEnabled(decoded) -- total enabled feature booleans in the config
+		local count = 0
+		if type(decoded) ~= "table" then
+			return 0
+		end
+		for k, v in pairs(DEFAULTS) do
+			if type(v) == "boolean" and not EXEMPT[k] then
+				local val = decoded[k]
+				if val == nil then
+					val = v
+				end
+				if val == true then
+					count = count + 1
+				end
+			end
+		end
+		return count
+	end
+	local function readAutoload()
+		if type(readfile) == "function" then
+			local ok, data = pcall(readfile, AUTOLOAD_PATH)
+			if ok and type(data) == "string" then
+				local name = data:gsub("^%s+", ""):gsub("%s+$", "")
+				if name ~= "" then
+					return name
+				end
+			end
+		end
+		return memoryAutoload
+	end
+	local function writeAutoload(name)
+		memoryAutoload = name
+		if type(writefile) == "function" then
+			pcall(writefile, AUTOLOAD_PATH, name)
+		end
+		return true
+	end
+	local function clearAutoload()
+		memoryAutoload = nil
+		if type(delfile) == "function" then
+			pcall(delfile, AUTOLOAD_PATH)
+		end
+	end
+	local function readRaw(name) -- raw JSON for a config (file or memory), nil when missing
+		if hasFiles then
+			local ok, data = pcall(readfile, configPath(name))
+			if ok and type(data) == "string" then
+				return data
+			end
+		end
+		return memoryConfigs[name]
+	end
+	local function decode(name)
+		local raw = readRaw(name)
+		if not raw then
+			return nil
+		end
+		local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+		if not ok or type(data) ~= "table" then
+			return nil
+		end
+		return data
+	end
+	local function exportJSON()
+		return serializeConfig()
+	end
+	local function importJSON(raw)
+		if type(raw) ~= "string" or raw == "" then
+			-- try clipboard
+			if type(getclipboard) ~= "function" then
+				return false, "clipboard unavailable — pass the JSON string to HanamiConfig.importJSON(json)"
+			end
+			local ok, data = pcall(getclipboard)
+			if not ok then
+				return false, "clipboard unavailable"
+			end
+			raw = data
+		end
+		raw = tostring(raw):gsub("^%s+", ""):gsub("%s+$", "")
+		if raw:sub(1, 1) ~= "{" then
+			return false, "clipboard does not look like config JSON"
+		end
+		local ok, data = pcall(HttpService.JSONDecode, HttpService, raw)
+		if not ok or type(data) ~= "table" then
+			return false, "invalid JSON"
+		end
+		local applied = 0
+		for k in pairs(DEFAULTS) do
+			if data[k] ~= nil then
+				applied = applied + 1
+			end
+		end
+		applyConfigData(data)
+		return true, applied
+	end
+	return {
+		applyConfigData = applyConfigData,
+		countEnabled = countEnabled,
+		readAutoload = readAutoload,
+		writeAutoload = writeAutoload,
+		clearAutoload = clearAutoload,
+		decode = decode,
+		exportJSON = exportJSON,
+		importJSON = importJSON,
+	}
+end)()
 
 -- ============ gui parent ============
 local guiParent
@@ -5686,6 +5802,68 @@ for i, labelText in ipairs(cfgBtnLabels) do
 	cfgButtons[labelText] = b
 end
 
+;(function() -- keep main-chunk locals bounded
+local cfgIoRow = new("Frame", {
+	Parent = cfgSection,
+	Size = UDim2.new(1, 0, 0, 22),
+	BackgroundTransparency = 1,
+	LayoutOrder = nextRow(),
+})
+local exportBtn = new("TextButton", {
+	Parent = cfgIoRow,
+	Position = UDim2.new(0, 0, 0, 0),
+	Size = UDim2.new(0.5, -2, 1, 0),
+	BackgroundColor3 = BTN_FACE,
+	BorderSizePixel = 0,
+	Text = "Export JSON",
+	TextColor3 = BTN_TEXT,
+	TextStrokeTransparency = 0.55,
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 11,
+	AutoButtonColor = false,
+})
+new("UIStroke", { Parent = exportBtn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+local importBtn = new("TextButton", {
+	Parent = cfgIoRow,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, 0, 0, 0),
+	Size = UDim2.new(0.5, -2, 1, 0),
+	BackgroundColor3 = BTN_FACE,
+	BorderSizePixel = 0,
+	Text = "Import JSON",
+	TextColor3 = BTN_TEXT,
+	TextStrokeTransparency = 0.55,
+	FontFace = pfont(Enum.FontWeight.Bold),
+	TextSize = 11,
+	AutoButtonColor = false,
+})
+new("UIStroke", { Parent = importBtn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+for _, b in ipairs({ exportBtn, importBtn }) do
+	b.MouseEnter:Connect(function() tween(b, { BackgroundColor3 = BTN_FACE_HOVER }, 0.1) end)
+	b.MouseLeave:Connect(function() tween(b, { BackgroundColor3 = BTN_FACE }, 0.1) end)
+end
+exportBtn.MouseButton1Click:Connect(function()
+	local json = HanamiConfig.exportJSON()
+	if type(setclipboard) == "function" then
+		local ok = pcall(setclipboard, json)
+		if ok then
+			Hanami.Notify("Configs", "Config JSON copied to clipboard (" .. #json .. " bytes).", 2.4)
+			return
+		end
+	end
+	Hanami.Notify("Configs", "setclipboard unavailable in this executor.", 2.6)
+end)
+importBtn.MouseButton1Click:Connect(function()
+	local ok, info = HanamiConfig.importJSON()
+	if ok then
+		Hanami.Notify("Configs", "Imported config from clipboard (" .. tostring(info) .. " keys).", 2.4)
+	else
+		Hanami.Notify("Configs", "Import failed: " .. tostring(info), 3)
+	end
+end)
+
+end)()
+
 local cfgList = new("ScrollingFrame", {
 	Parent = cfgSection,
 	Size = UDim2.new(1, 0, 0, 104),
@@ -5751,6 +5929,7 @@ local function refreshConfigList()
 		})
 		return names
 	end
+	local autoloadName = HanamiConfig.readAutoload()
 	for i, name in ipairs(names) do
 		local row = new("Frame", {
 			Parent = cfgListInner,
@@ -5760,13 +5939,14 @@ local function refreshConfigList()
 		})
 		local loadBtn = new("TextButton", {
 			Parent = row,
-			Size = UDim2.new(1, -30, 1, 0),
+			Size = UDim2.new(1, -84, 1, 0),
 			BackgroundTransparency = 1,
 			Text = name,
 			TextColor3 = TEXT,
 			FontFace = pfont(Enum.FontWeight.Regular),
 			TextSize = 12,
 			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 			AutoButtonColor = false,
 		})
 		new("UIPadding", { Parent = loadBtn, PaddingLeft = UDim.new(0, 6) })
@@ -5779,6 +5959,43 @@ local function refreshConfigList()
 			else
 				Hanami.Notify("Configs", "Load failed: " .. tostring(err), 3)
 			end
+		end)
+		local decoded = HanamiConfig.decode(name)
+		local countLabel = new("TextLabel", {
+			Parent = row,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -54, 0.5, 0),
+			Size = UDim2.fromOffset(36, 14),
+			BackgroundTransparency = 1,
+			Text = decoded and (HanamiConfig.countEnabled(decoded) .. " on") or "—",
+			TextColor3 = TEXT_FAINT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 10,
+			TextXAlignment = Enum.TextXAlignment.Right,
+		})
+		local isAuto = (autoloadName == name)
+		local star = new("TextButton", {
+			Parent = row,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -27, 0.5, 0),
+			Size = UDim2.fromOffset(22, 18),
+			BackgroundTransparency = 1,
+			Text = isAuto and "★" or "☆",
+			TextColor3 = isAuto and ACCENT or TEXT_FAINT,
+			FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 13,
+			AutoButtonColor = false,
+		})
+		star.MouseButton1Click:Connect(function()
+			local current = HanamiConfig.readAutoload()
+			if current == name then
+				HanamiConfig.clearAutoload()
+				Hanami.Notify("Configs", "Auto-load cleared.", 1.8)
+			else
+				HanamiConfig.writeAutoload(name)
+				Hanami.Notify("Configs", "'" .. name .. "' will load on startup.", 2)
+			end
+			refreshConfigList()
 		end)
 		local del = new("TextButton", {
 			Parent = row,
@@ -5849,6 +6066,7 @@ cfgButtons["Refresh"].MouseButton1Click:Connect(function()
 	local names = refreshConfigList()
 	Hanami.Notify("Configs", "Found " .. #names .. " config(s)", 1.6)
 end)
+makeLabel(cfgSection, "★ marks the config that auto-loads on startup. The 'N on' counter is how many feature flags that config enables. Export copies the raw JSON to your clipboard; Import applies whatever JSON it finds there.")
 refreshConfigList()
 
 -- Appearance section: theme + font pickers
@@ -6885,6 +7103,19 @@ task.spawn(function()
 end)
 
 -- ============ boot ============
+do -- auto-load the config starred in Settings (if any)
+	local auto = HanamiConfig.readAutoload()
+	if auto then
+		task.defer(function()
+			local ok, err = loadConfig(auto)
+			if ok then
+				Hanami.Notify("Configs", "Auto-loaded '" .. tostring(auto) .. "'", 2.2)
+			else
+				Hanami.Notify("Configs", "Auto-load of '" .. tostring(auto) .. "' failed: " .. tostring(err), 3)
+			end
+		end)
+	end
+end
 uiScaleAnim.Scale = 0.82
 task.defer(function()
 	tween(uiScaleAnim, { Scale = 1 }, 0.38, Enum.EasingStyle.Back)
