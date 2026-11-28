@@ -512,6 +512,8 @@ local DEFAULTS = {
 	highlight_items = "",   -- semicolon-separated items to highlight (managed in Misc)
 	ui_width = 580,
 	ui_height = 640,
+	ui_pos = "",        -- Menu window drag position (scale,offX,scale,offY)
+	menu_key = "Insert", -- Menu toggle key (KeyCode name, "" = unbound)
 	watermark = true,
 	theme = "Gamesense",
 	font = "SourceSansPro",
@@ -661,6 +663,12 @@ HanamiConfig = (function()
 		end
 		for _, sync in ipairs(syncs) do
 			pcall(sync)
+		end
+		-- a loaded config must behave like every control was flipped to the
+		-- saved value: run the OnFlag subscribers too (they otherwise only
+		-- run on interactive setFlag calls)
+		for k in pairs(DEFAULTS) do
+			pcall(fireFlag, k, Flags[k])
 		end
 	end
 	local EXEMPT = { notifications = true, watermark = true, menu_scale = true, ui_width = true, ui_height = true, notify_scale = true, hit_marker_width = true, hit_marker_height = true }
@@ -3752,11 +3760,11 @@ if RunServiceE and RunServiceE.RenderStepped then
 		if invWant and not invShown then
 			invShown = true
 			invPanel.Visible = true
-			invPanel.Position = UDim2.new(1, INV_W + 30, invRestPos.Y.Scale, invRestPos.Y.Offset)
+			invPanel.Position = UDim2.new(1, invPanel.Size.X.Offset + 30, invRestPos.Y.Scale, invRestPos.Y.Offset)
 			tween(invPanel, { Position = invRestPos }, 0.16, Enum.EasingStyle.Quad)
 		elseif not invWant and invShown then
 			invShown = false
-			tween(invPanel, { Position = UDim2.new(1, INV_W + 30, invRestPos.Y.Scale, invRestPos.Y.Offset) }, 0.16, Enum.EasingStyle.Quad)
+			tween(invPanel, { Position = UDim2.new(1, invPanel.Size.X.Offset + 30, invRestPos.Y.Scale, invRestPos.Y.Offset) }, 0.16, Enum.EasingStyle.Quad)
 			task.delay(0.2, function()
 				if not invShown then
 					pcall(function() invPanel.Visible = false end)
@@ -4643,6 +4651,8 @@ UI.TIPS = {
 	low_fps_on_minimize = "When unfocused/minimized the embedded HUD crawls to 4 updates per second.",
 	ui_width = "Menu window width in pixels.",
 	ui_height = "Menu window height in pixels.",
+	ui_pos = "Dragged position of the menu window (saved into configs).",
+	menu_key = "Menu toggle key (saved into configs).",
 	watermark = "Top-right OV-X watermark with live FPS and ping.",
 	theme = "Accent palette for the whole menu. Applies immediately.",
 	font = "Typeface for every label in the menu. Applies immediately.",
@@ -6826,6 +6836,12 @@ end)
 Hanami.OnFlag("ui_height", function(v)
 	outline.Size = UDim2.fromOffset(clamp(tonumber(Flags.ui_width) or 580, 520, 940), clamp(tonumber(v) or 640, 400, 760))
 end)
+syncs[#syncs + 1] = function() -- re-apply window position after a config load
+	local p = HanamiHud.decode(Flags.ui_pos)
+	if p then
+		outline.Position = p
+	end
+end
 syncs[#syncs + 1] = function() -- re-apply window size after a config load
 	local w = clamp(tonumber(Flags.ui_width) or 580, 520, 940)
 	local h = clamp(tonumber(Flags.ui_height) or 640, 400, 760)
@@ -6967,6 +6983,16 @@ local function prettyKey(k)
 	return tostring(k):gsub("^Enum%.KeyCode%.", "")
 end
 
+local function keyName(k)
+	if not k then
+		return ""
+	end
+	if type(k.Name) == "string" and k.Name ~= "" then
+		return k.Name
+	end
+	return prettyKey(k)
+end
+
 local refreshKeyUI
 refreshKeyUI = function()
 	local pretty = prettyKey(menuKey)
@@ -6974,12 +7000,23 @@ refreshKeyUI = function()
 	keyValueText.TextColor3 = menuKey and BTN_TEXT or TEXT_FAINT
 	footerKey.Text = pretty .. " — toggle menu"
 end
+syncs[#syncs + 1] = function() -- re-apply the saved menu key after a config load
+	local name = tostring(Flags.menu_key or "Insert")
+	if name == "" then
+		menuKey = nil
+	else
+		local ok, k = pcall(function() return Enum.KeyCode[name] end)
+		menuKey = (ok and k ~= nil) and k or Enum.KeyCode.Insert
+	end
+	pcall(refreshKeyUI)
+end
 
 function Hanami.SetMenuKey(keyCode)
 	if keyCode ~= nil and typeof(keyCode) ~= "EnumItem" then
 		return
 	end
 	menuKey = keyCode
+	pcall(function() setFlag("menu_key", keyName(keyCode), true) end)
 	refreshKeyUI()
 end
 
@@ -7432,6 +7469,9 @@ trackConnection(UserInputService.InputChanged:Connect(function(input)
 end))
 trackConnection(UserInputService.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if draggingWindow then
+			pcall(function() setFlag("ui_pos", HanamiHud.encode(outline.Position), true) end)
+		end
 		draggingWindow = false
 	end
 end))
@@ -7503,9 +7543,11 @@ trackConnection(UserInputService.InputBegan:Connect(function(input, gameProcesse
 			-- cancel rebind
 		elseif input.KeyCode == Enum.KeyCode.Backspace or input.KeyCode == Enum.KeyCode.Delete then
 			menuKey = nil
+			pcall(function() setFlag("menu_key", "", true) end)
 			Hanami.Notify("Menu", "Menu key unbound", 2)
 		else
 			menuKey = input.KeyCode
+			pcall(function() setFlag("menu_key", keyName(input.KeyCode), true) end)
 			Hanami.Notify("Menu", "Menu key set to " .. prettyKey(menuKey), 2)
 		end
 		capturingKey = false
