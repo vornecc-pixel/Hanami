@@ -4761,12 +4761,12 @@ do
 	local FADE_AFTER = 2.0
 	-- streak sounds (user-supplied asset ids): 1 first blood, 2 double kill,
 	-- 3 triple kill, 4 multi/monster kill, 5 penta kill, 6 devious!! The
-	-- asset for 3/4/5 is the same id the user supplied for all three.
+	-- 3 and 5 share an id (user supplied the same one twice); 4 is its own.
 	local KILL_SOUNDS = {
 		[1] = "rbxassetid://93254093525275",   -- First Blood
 		[2] = "rbxassetid://116907610084760",  -- Double Kill
 		[3] = "rbxassetid://119830932835553",  -- Triple Kill
-		[4] = "rbxassetid://119830932835553",  -- Multi / Monster Kill
+		[4] = "rbxassetid://92723765069002",   -- Multi / Monster Kill
 		[5] = "rbxassetid://119830932835553",  -- Penta Kill
 		[6] = "rbxassetid://111246371044303",  -- DEVIOUS!! / Godlike
 	}
