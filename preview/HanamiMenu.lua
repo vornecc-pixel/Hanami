@@ -5932,7 +5932,7 @@ do
 	makeSlider(aimbot, "Bow & gun lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
 	makeToggle(aimbot, "Bow instant hit", "sa_bow_instant")
 	makeSlider(aimbot, "Max distance", "sa_max_dist", 0, 5000, 10, "m")
-	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Guns bend shared.HeldViewCFrame (drop-compensated, led) and redirect Fire/Hit remotes; bows bend shared.HeldViewCFrame.")
+	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Guns redirect the Fire packet (drop-compensated + lead) and claim Hit after flight; bows bend shared.HeldViewCFrame.")
 
 	local triggerbot = makeSection(colL, "Triggerbot")
 	makeToggle(triggerbot, "Enabled", "tb_enabled")
@@ -10024,29 +10024,16 @@ end)()
 	local function bowHeldView(cf)
 		local orig = bowOrigHV
 		local passthrough = function() return orig and orig(cf) or nil end
-		if not (saActive and Flags.sa_enabled) then
+		-- guns MUST NOT bend HeldViewCFrame: the gun's projectile direction is
+		-- an explicit packet field (Fire a[2]), not a HeldViewCFrame read —
+		-- bending it only broke the fire path. Gun SA lives in the packet hook.
+		if not (saActive and Flags.sa_enabled and snapMode() and Flags.sa_bow) then
 			return passthrough()
 		end
 		local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
-		local isGun = tool and tool:GetAttribute("GunId") ~= nil
 		local isBow = tool and (tool:GetAttribute("BowStyle") ~= nil
 			or tool.Name == "Hunting Bow" or tool.Name == "Compound Bow"
 			or tool.Name == "Mini Crossbow" or tool.Name == "Blowpipe")
-		if isGun then
-			-- guns: bend the view along the compensated arc so the projectile,
-			-- the viewmodel and the claim all agree (lead included)
-			local tgt = _saTarget
-			if not (tgt and tgt.part and tgt.part.Parent) then return passthrough() end
-			local base = passthrough()
-			if typeof(base) ~= "CFrame" then base = cf end
-			local speed = tonumber(tool:GetAttribute("BulletSpeed")) or 1000
-			local g = tonumber(tool:GetAttribute("BulletGravity")) or 60
-			local lead = tonumber(Flags.sa_bow_lead) or 1
-			local dir = gunAimSolve(base.Position, tgt, speed, g, lead)
-			if not dir then return base end
-			return CFrame.lookAt(base.Position, base.Position + dir)
-		end
-		if not (snapMode() and Flags.sa_bow) then return passthrough() end
 		if not isBow then return passthrough() end
 		local tgt = _saTarget
 		if not (tgt and tgt.part and tgt.part.Parent) then return passthrough() end
