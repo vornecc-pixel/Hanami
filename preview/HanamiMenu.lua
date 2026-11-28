@@ -450,9 +450,31 @@ local DEFAULTS = {
 	weapon = "Global",
 	wm_norecoil = false,
 	wm_nospread = false,
+	wm_nosway = false,
+	wm_instantads = false,
+	wm_autofire = false,
+	wm_rapidfire = false,
+	wm_rpm = 600,
+	wm_instantcharge = true,
+	wm_fastcycle = false,
+	wm_range = false,
 	sa_enabled = false,
+	sa_mode = "Silent aim",   -- "Silent aim" (vault) or "Snap on shot" (OVX)
 	sa_fov = 90,
-	sa_smooth = 0,
+	sa_bone = "Head",
+	sa_team_check = true,
+	sa_target_npc = true,
+	sa_show_fov = true,
+	sa_snapline = true,
+	sa_cross = true,
+	sa_bow = false,           -- bow & lead arc — Snap on shot mode only
+	sa_bow_lead = 1,
+	sa_max_dist = 0,
+	ka_enabled = false,
+	ka_team_check = true,
+	ka_npc = true,
+	ka_range = 8,
+	ka_speed = 10,
 	-- ESP
 	esp_boxes = false,
 	esp_box_type = "Corner",
@@ -477,9 +499,14 @@ local DEFAULTS = {
 	fv_timecycle = "Default",
 	-- Misc / Exploits
 	speed_enabled = false,
-	speed_studs = 5,  -- capped 1–10 extra studs
+	speed_studs = 5,  -- extra studs on top of walk speed, capped 1–8
 	spider = false,
+	sp_mode = "Velocity",
+	sp_speed = 30,
+	sp_state = true,
 	freecam = false,
+	fc_mode = "Classic",
+	fc_speed = 50,
 	-- Viewers & Detectors / embedded HUD module
 	target_info_viewer = false,
 	inventory_viewer = false,
@@ -514,6 +541,49 @@ local DEFAULTS = {
 	ui_height = 640,
 	ui_pos = "",        -- Menu window drag position (scale,offX,scale,offY)
 	menu_key = "Insert", -- Menu toggle key (KeyCode name, "" = unbound)
+	hs_head_enabled = false,
+	hs_head_sound = "Neverlose",
+	hs_head_volume = 10,
+	hs_head_pitch = 10,
+	hs_body_enabled = false,
+	hs_body_sound = "Cod",
+	hs_body_volume = 10,
+	hs_body_pitch = 10,
+	hs_kill_enabled = false,
+	hs_kill_sound = "Landing",
+	hs_kill_volume = 10,
+	hs_kill_pitch = 10,
+	w_enabled = false,
+	w_font = 13,
+	w_trees = false,      w_trees_d = 150,
+	w_stone = false,      w_stone_d = 200,
+	w_metal = false,      w_metal_d = 250,
+	w_sulfur = false,     w_sulfur_d = 250,
+	w_hemp = false,       w_hemp_d = 200,
+	w_plants = false,     w_plants_d = 200,
+	w_crops = false,      w_crops_d = 200,
+	w_barrels = false,    w_barrels_d = 250,
+	w_crates = false,     w_crates_d = 300,
+	w_military = false,   w_military_d = 500,
+	w_elite = false,      w_elite_d = 600,
+	w_locked = false,     w_locked_d = 700,
+	w_toolbox = false,    w_toolbox_d = 300,
+	w_ore = false,        w_ore_d = 250,
+	w_sci = false,        w_sci_d = 600,
+	w_animals = false,    w_animals_d = 400,
+	w_sleepers = false,   w_sleepers_d = 500,
+	w_drops = false,      w_drops_d = 200,
+	w_backpacks = false,  w_backpacks_d = 300,
+	w_vehicles = false,   w_vehicles_d = 800,
+	w_airdrop = false,    w_airdrop_d = 3000,
+	w_heli = false,       w_heli_d = 3000,
+	w_bradley = false,    w_bradley_d = 2000,
+	af_enabled = false,
+	af_autoequip = true,
+	af_instant = true,
+	af_filter = "All",
+	af_range = 12,
+	af_speed = 10,
 	watermark = true,
 	theme = "Gamesense",
 	font = "SourceSansPro",
@@ -4600,11 +4670,17 @@ UI.BUILD_TAB = "Combat"  -- set by each page block before building
 UI.BUILD_SECTION = ""    -- set by makeSection on entry
 UI.menuIndex = {}        -- { tab, section, label, flag, row } for the Ctrl+K palette
 UI.TIPS = {
-	wm_norecoil = "State flag: want no-recoil. The recoil itself is yours to adjust — hook Hanami.OnFlag('wm_norecoil', fn).",
-	wm_nospread = "State flag: want no-spread (perfect accuracy). Spread logic is yours via Hanami.OnFlag('wm_nospread', fn).",
-	sa_enabled = "Aimbot master switch (state only). Attach your own aim logic with Hanami.OnFlag('sa_enabled', fn).",
-	sa_fov = "Aimbot field-of-view cone in degrees. Wider = snappier, narrower = more deliberate.",
-	sa_smooth = "Aim smoothing percent. Higher values pull the view slower and softer.",
+	wm_norecoil = "Zeroes gun recoil and bow shake (weapon def tables + recoil state).",
+	wm_nospread = "Zeroes the client spread cone and bloom. If hits stop landing, the server may re-check the cone — turn back off.",
+	sa_enabled = "Silent aim: rewrites Fire packets toward the locked target. Works on firearms and bows.",
+	sa_fov = "Silent aim field-of-view radius in pixels around the cursor.",
+	sa_mode = "Which silent aim to use: 'Silent aim' (vault: seed-claim, missiles straight at the target) or 'Snap on shot' (OVX: claimId-claim + bow lead arc support). Bow & lead arc only works in Snap on shot mode.",
+	sa_bow = "Bow & lead arc. Only works with Snap on shot — forced off in Silent aim mode. Aims with a ballistic arc, leading moving targets.",
+	sa_bow_lead = "How far ahead of a moving target to aim, 0 disables lead, 1.5 anticipates most. Only with Bow & lead arc on.",
+	ka_enabled = "Kill aura: auto-swings the held melee tool at the nearest player/NPC in reach.",
+	w_enabled = "World ESP: draws name + distance for trees, rocks, loot, mobs, vehicles, airdrops etc.",
+	af_enabled = "Auto farm: auto-equips a melee tool and strikes nearby nodes (weakspots first).",
+	hs_head_enabled = "Headshot hitsound on the server's HitMarker. See the Sounds tab for sound/volume/pitch.",
 	weapon = "Active weapon profile label. Companion scripts read this to tune their own behavior per weapon.",
 	esp_boxes = "Draw a box around every player in range.",
 	esp_box_type = "Corner = brackets. Full = complete outline. Filled = solid tinted box.",
@@ -4625,10 +4701,14 @@ UI.TIPS = {
 	fv_fullbright = "State flag: want maximum lighting (no shadows/darkness). Apply from your code via Hanami.OnFlag.",
 	fv_nofog = "State flag: want fog disabled. Apply from your code via Hanami.OnFlag.",
 	fv_timecycle = "Lighting time-of-day profile label. Applied by your own code.",
-	speed_enabled = "State flag: want a movement speed boost. Applied by your own code via Hanami.OnFlag.",
-	speed_studs = "Extra walk speed. Hard-capped at 1-10 studs on top of your normal speed.",
-	spider = "State flag: want wall-climbing. Applied by your own code via Hanami.OnFlag.",
-	freecam = "State flag: want a detached camera. Applied by your own code via Hanami.OnFlag.",
+	speed_enabled = "Speed boost: adds extra studs on top of your walk speed (capped 1-8). Hold nothing — works on foot.",
+	speed_studs = "Extra walk speed added on top of your normal speed. Hard-capped at 1-8 studs.",
+	spider = "Spider: climb up obstacles by walking into them. Hold Left Shift to phase over spider when Phase is on.",
+	sp_mode = "Spider climb mode: Velocity (default), Impulse, CFrame or Part (invisible truss column).",
+	sp_speed = "Spider climb speed in studs per second.",
+	freecam = "Freecam: detaches the camera — WASD/EQE fly it, Left Shift slows down.",
+	fc_mode = "Freecam mode: Classic (camera-controller hook) or Roblox (native FreeCamera module).",
+	fc_speed = "Freecam fly speed in studs per second.",
 	target_info_viewer = "Floating panel tracking your pinned or crosshair target: name, health, distance.",
 	inventory_viewer = "Floating panel mirroring the tracked player's hotbar and backpack.",
 	staff_detector = "Poll likely staff (attributes, team, group role) and tag them in the panel and header.",
@@ -5522,14 +5602,59 @@ do
 
 	makeWeaponSelector(colL)
 
-	local aimbot = makeSection(colL, "Aimbot")
-	makeToggle(aimbot, "Aimbot", "sa_enabled")
-	makeSlider(aimbot, "FOV", "sa_fov", 10, 240, 1, "°")
-	makeSlider(aimbot, "Smoothness", "sa_smooth", 0, 100, 1, "%")
+	local aimbot = makeSection(colL, "Silent Aim")
+	makeToggle(aimbot, "Enabled", "sa_enabled")
+	makeDropdown(aimbot, "Mode", "sa_mode", { "Silent aim", "Snap on shot" })
+	makeSlider(aimbot, "FOV radius", "sa_fov", 10, 500, 1, "px")
+	makeDropdown(aimbot, "Aim bone", "sa_bone", { "Head", "Torso / HRP", "Closest" })
+	makeToggle(aimbot, "Team check", "sa_team_check")
+	makeToggle(aimbot, "Target NPCs", "sa_target_npc")
+	makeToggle(aimbot, "Show FOV", "sa_show_fov")
+	makeToggle(aimbot, "Snapline", "sa_snapline")
+	makeToggle(aimbot, "Target crosshair", "sa_cross")
+	makeToggle(aimbot, "Bow & lead arc", "sa_bow")
+	makeSlider(aimbot, "Bow lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
+	makeSlider(aimbot, "Max distance", "sa_max_dist", 0, 5000, 10, "m")
+	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Firearms redirect Fire/Hit remotes; bows bend shared.HeldViewCFrame.")
 
-	local accuracy = makeSection(colR, "Accuracy")
-	makeToggle(accuracy, "No recoil", "wm_norecoil")
-	makeToggle(accuracy, "No spread", "wm_nospread")
+	local HS_NAMES = { "Amongus", "Ara", "Cod", "Coin", "Csgo", "Fatality", "Gamesense", "Landing",
+		"Neverlose", "Noname", "Parry", "Rifk7", "Rust", "Snap", "Uwu" }
+	local function hsSection(id, label)
+		local sec = makeSection(colL, label .. " Hitsound")
+		makeToggle(sec, "Enabled", "hs_" .. id .. "_enabled")
+		makeDropdown(sec, "Sound", "hs_" .. id .. "_sound", HS_NAMES)
+		makeSlider(sec, "Volume", "hs_" .. id .. "_volume", 1, 10, 1, "/10")
+		makeSlider(sec, "Pitch", "hs_" .. id .. "_pitch", 1, 20, 1, "/10")
+		makeButton(sec, "Preview", function()
+			pcall(function()
+				if HanamiHitsounds and HanamiHitsounds.preview then
+					HanamiHitsounds.preview(id)
+				end
+			end)
+		end)
+	end
+	hsSection("head", "Head")
+	hsSection("body", "Body")
+	hsSection("kill", "Kill")
+
+	local weaponMods = makeSection(colR, "Weapon Mods")
+	makeToggle(weaponMods, "No recoil", "wm_norecoil")
+	makeToggle(weaponMods, "No spread", "wm_nospread")
+	makeToggle(weaponMods, "No sway", "wm_nosway")
+	makeToggle(weaponMods, "Instant ADS", "wm_instantads")
+	makeToggle(weaponMods, "Auto fire", "wm_autofire")
+	makeToggle(weaponMods, "Rapid fire", "wm_rapidfire")
+	makeSlider(weaponMods, "Rapid fire RPM", "wm_rpm", 100, 1200, 10, " rpm")
+	makeToggle(weaponMods, "Instant charge (bow)", "wm_instantcharge")
+	makeToggle(weaponMods, "Fast cycle", "wm_fastcycle")
+	makeToggle(weaponMods, "Range override", "wm_range")
+
+	local killAura = makeSection(colR, "Kill Aura")
+	makeToggle(killAura, "Enabled", "ka_enabled")
+	makeToggle(killAura, "Team check", "ka_team_check")
+	makeToggle(killAura, "Target NPCs", "ka_npc")
+	makeSlider(killAura, "Range", "ka_range", 3, 30, 1, " studs")
+	makeSlider(killAura, "Swing speed", "ka_speed", 1, 20, 1)
 
 	local hitmarkers = makeSection(colR, "Hit markers")
 	makeToggle(hitmarkers, "Hit markers", "hit_marker_enabled")
@@ -5540,9 +5665,21 @@ do
 	end)
 	makeLabel(hitmarkers, "Shows \"victim | body part | damage\" at screen center-bottom on hit. Companion scripts call Hanami.HitMarker({ name = \"SonicFax29\", part = \"UpperTorso\", damage = 34 }) — the toggle gates it.")
 
-	local about = makeSection(colR, "About")
-	makeLabel(about, "State only — no aim logic is included. Attach your own via Hanami.OnFlag.")
 end
+
+;(function() -- Bow & lead arc: Snap on shot only
+	Hanami.OnFlag("sa_mode", function(v)
+		if tostring(v) == "Silent aim" and Flags.sa_bow then
+			setFlag("sa_bow", false, true)
+		end
+	end)
+	Hanami.OnFlag("sa_bow", function(v)
+		if v == true and tostring(Flags.sa_mode) ~= "Snap on shot" then
+			pcall(function() setFlag("sa_bow", false, true) end)
+			pcall(function() Hanami.Notify("Silent Aim", "Bow & lead arc needs Snap on shot mode.", 2.2) end)
+		end
+	end)
+end)()
 
 -- ---- ESP ----
 do
@@ -5660,6 +5797,67 @@ do
 	makeToggle(s1, "No fog", "fv_nofog")
 	makeDropdown(s1, "Time of day", "fv_timecycle", { "Default", "Day", "Sunset", "Midnight" })
 
+	local worldEsp = makeSection(colL, "World ESP")
+	makeToggle(worldEsp, "Enabled", "w_enabled")
+	makeSlider(worldEsp, "Font size", "w_font", 8, 24, 1, "px")
+	makeLabel(worldEsp, "Draws name + distance for nodes, loot, mobs and events within their ranges.")
+
+	local WORLD_UI = {
+		{ name = "Nodes", col = colL, cats = {
+			{ label = "Trees", t = "w_trees", d = "w_trees_d" },
+			{ label = "Stone", t = "w_stone", d = "w_stone_d" },
+			{ label = "Metal", t = "w_metal", d = "w_metal_d" },
+			{ label = "Sulfur", t = "w_sulfur", d = "w_sulfur_d" },
+		} },
+		{ name = "Pickups", col = colL, cats = {
+			{ label = "Hemp", t = "w_hemp", d = "w_hemp_d" },
+			{ label = "Wild Plants", t = "w_plants", d = "w_plants_d" },
+			{ label = "Wild Crops", t = "w_crops", d = "w_crops_d" },
+		} },
+		{ name = "Loot", col = colL, cats = {
+			{ label = "Barrels", t = "w_barrels", d = "w_barrels_d" },
+			{ label = "Crates", t = "w_crates", d = "w_crates_d" },
+			{ label = "Military Crate", t = "w_military", d = "w_military_d" },
+			{ label = "Elite Crate", t = "w_elite", d = "w_elite_d" },
+			{ label = "Locked Crate", t = "w_locked", d = "w_locked_d" },
+			{ label = "Toolbox", t = "w_toolbox", d = "w_toolbox_d" },
+			{ label = "Metal Ore", t = "w_ore", d = "w_ore_d" },
+		} },
+		{ name = "Mobs", col = colR, cats = {
+			{ label = "Scientists", t = "w_sci", d = "w_sci_d" },
+			{ label = "Animals", t = "w_animals", d = "w_animals_d" },
+			{ label = "Sleepers", t = "w_sleepers", d = "w_sleepers_d" },
+		} },
+		{ name = "World Items", col = colR, cats = {
+			{ label = "Dropped Items", t = "w_drops", d = "w_drops_d" },
+			{ label = "Death Backpacks", t = "w_backpacks", d = "w_backpacks_d" },
+		} },
+		{ name = "Vehicles", col = colR, cats = {
+			{ label = "Vehicles", t = "w_vehicles", d = "w_vehicles_d" },
+		} },
+		{ name = "Events", col = colR, cats = {
+			{ label = "Airdrop", t = "w_airdrop", d = "w_airdrop_d" },
+			{ label = "Patrol Heli", t = "w_heli", d = "w_heli_d" },
+			{ label = "Bradley", t = "w_bradley", d = "w_bradley_d" },
+		} },
+	}
+	for _, group in ipairs(WORLD_UI) do
+		local sec = makeSection(group.col, group.name)
+		for _, cat in ipairs(group.cats) do
+			makeToggle(sec, cat.label, cat.t)
+			makeSlider(sec, cat.label .. " dist", cat.d, 0, 3000, 10, "m")
+		end
+	end
+
+	local farm = makeSection(colR, "Auto Farm")
+	makeToggle(farm, "Enabled", "af_enabled")
+	makeToggle(farm, "Auto equip tool", "af_autoequip")
+	makeToggle(farm, "Instant swing", "af_instant")
+	makeDropdown(farm, "Node filter", "af_filter", { "All", "Ore", "Trees", "Stone", "Metal", "Sulfur", "Boulders", "Hemp", "Crops" })
+	makeSlider(farm, "Range", "af_range", 5, 60, 1, " studs")
+	makeSlider(farm, "Swing speed", "af_speed", 1, 20, 1)
+	makeLabel(farm, "Auto-equips a Hatchet/Pickaxe and strikes nearby nodes — active weakspots first. The server still grades every swing.")
+
 	local s2 = makeSection(colR, "About")
 	makeLabel(s2, "Lighting state only — apply to game.Lighting from your own code via Hanami.OnFlag.")
 end
@@ -5672,8 +5870,14 @@ do
 
 	local s1 = makeSection(colL, "Movement")
 	makeToggle(s1, "Speed boost", "speed_enabled")
-	makeSlider(s1, "Extra studs (1–10)", "speed_studs", 1, 10, 1, " studs")
+	makeSlider(s1, "Extra studs (1–8)", "speed_studs", 1, 8, 1, " studs")
 	makeToggle(s1, "Spider", "spider")
+
+	local spiderSec = makeSection(colL, "Spider")
+	makeToggle(spiderSec, "Enabled", "spider")
+	makeDropdown(spiderSec, "Mode", "sp_mode", { "Velocity", "Impulse", "CFrame", "Part" })
+	makeSlider(spiderSec, "Climb speed", "sp_speed", 0, 100, 1, " studs")
+	makeToggle(spiderSec, "Climb state", "sp_state")
 
 	local hudSec = makeSection(colL, "Game HUD")
 	makeToggle(hudSec, "Hotbar mirror", "hotbar_mirror")
@@ -5686,7 +5890,9 @@ do
 
 	local s2 = makeSection(colR, "Camera")
 	makeToggle(s2, "Freecam", "freecam")
-	makeLabel(s2, "Speed is capped to 1–10 extra studs. Behavior is yours to wire via Hanami.OnFlag.")
+	makeDropdown(s2, "Freecam mode", "fc_mode", { "Classic", "Roblox" })
+	makeSlider(s2, "Fly speed", "fc_speed", 1, 150, 1, " studs")
+	makeLabel(s2, "Speed adds up to 8 extra studs on top of your walk speed. Spider: hold Left Shift while Phase is on to phase instead of climb.")
 
 	local s3 = makeSection(colR, "Viewers & Detectors")
 	makeToggle(s3, "Target Info Viewer", "target_info_viewer")
@@ -8404,6 +8610,227 @@ task.spawn(function()
 		task.wait(0.05)
 	end
 end)
+
+-- ============================ WORLD ESP ============================
+-- Frame-pooled text labels in espLayer. Throttled gather (10 Hz) with a
+-- per-folder static position cache maintained via ChildAdded/Removed, so the
+-- huge containers (Trees, Rocks…) aren't re-pivoted every frame. Render at
+-- 30 Hz, nearest-first, capped at MAX_SLOTS visible entries.
+;(function()
+	local WORLD_CATS = {
+		-- Nodes
+		{ sec = "Nodes", label = "Trees",         flag = "w_trees",   dist = "w_trees_d",   dd = 150,  cont = { "Trees" } },
+		{ sec = "Nodes", label = "Stone",         flag = "w_stone",   dist = "w_stone_d",   dd = 200,  cont = { "Rocks" }, match = function(n) return n == "StoneRock" end },
+		{ sec = "Nodes", label = "Metal",         flag = "w_metal",   dist = "w_metal_d",   dd = 250,  cont = { "Rocks" }, match = function(n) return n == "MetalOre" end },
+		{ sec = "Nodes", label = "Sulfur",        flag = "w_sulfur",  dist = "w_sulfur_d",  dd = 250,  cont = { "Rocks" }, match = function(n) return n == "SulfurOre" end },
+		-- Pickups
+		{ sec = "Pickups", label = "Hemp",        flag = "w_hemp",    dist = "w_hemp_d",    dd = 200,  cont = { "WorldLoot", "WildPlants" }, match = function(n) return n == "Hemp" end },
+		{ sec = "Pickups", label = "Wild Plants", flag = "w_plants",  dist = "w_plants_d",  dd = 200,  cont = { "WildPlants" } },
+		{ sec = "Pickups", label = "Wild Crops",  flag = "w_crops",   dist = "w_crops_d",   dd = 200,  cont = { "WildCrops" } },
+		-- Loot
+		{ sec = "Loot", label = "Barrels",        flag = "w_barrels", dist = "w_barrels_d", dd = 250,  cont = { "WorldLoot" }, match = function(n) return n:find("Barrel") ~= nil end },
+		{ sec = "Loot", label = "Crates",         flag = "w_crates",  dist = "w_crates_d",  dd = 300,  cont = { "WorldLoot" }, match = function(n) return n:find("Crate") ~= nil and n ~= "MilitaryCrate" and n ~= "EliteCrate" and n ~= "LockedCrate" end },
+		{ sec = "Loot", label = "Military Crate", flag = "w_military",dist = "w_military_d",dd = 500,  cont = { "WorldLoot" }, match = function(n) return n == "MilitaryCrate" end },
+		{ sec = "Loot", label = "Elite Crate",    flag = "w_elite",   dist = "w_elite_d",   dd = 600,  cont = { "WorldLoot" }, match = function(n) return n == "EliteCrate" end },
+		{ sec = "Loot", label = "Locked Crate",   flag = "w_locked",  dist = "w_locked_d",  dd = 700,  cont = { "WorldLoot" }, match = function(n) return n == "LockedCrate" end },
+		{ sec = "Loot", label = "Toolbox",        flag = "w_toolbox", dist = "w_toolbox_d", dd = 300,  cont = { "WorldLoot" }, match = function(n) return n == "ToolBox" end },
+		{ sec = "Loot", label = "Metal Ore",      flag = "w_ore",     dist = "w_ore_d",     dd = 250,  cont = { "WorldLoot" }, match = function(n) return n:find("Ore") ~= nil end },
+		-- Mobs
+		{ sec = "Mobs", label = "Scientists",     flag = "w_sci",     dist = "w_sci_d",     dd = 600,  cont = { "Scientists" }, useName = true, static = false },
+		{ sec = "Mobs", label = "Animals",        flag = "w_animals", dist = "w_animals_d", dd = 400,  cont = { "Animals" },    useName = true, static = false, deep = true },
+		{ sec = "Mobs", label = "Sleepers",       flag = "w_sleepers",dist = "w_sleepers_d",dd = 500,  cont = { "Sleepers" },   useName = true, static = false },
+		-- World Items
+		{ sec = "World Items", label = "Dropped Items",   flag = "w_drops",     dist = "w_drops_d",     dd = 200,  cont = { "DroppedItems" }, match = function(n) return n == "Drop" end, static = false },
+		{ sec = "World Items", label = "Death Backpacks", flag = "w_backpacks", dist = "w_backpacks_d", dd = 300,  cont = { "DroppedItems" }, match = function(n) return n == "DeathBackpack" end, static = false },
+		-- Vehicles
+		{ sec = "Vehicles", label = "Vehicles",   flag = "w_vehicles",dist = "w_vehicles_d",dd = 800,  cont = { "Vehicles", "Minicopters", "Boats", "Drones" }, useName = true, static = false },
+		-- Events
+		{ sec = "Events", label = "Airdrop",      flag = "w_airdrop", dist = "w_airdrop_d", dd = 3000, cont = { "Airdrops" },   static = false },
+		{ sec = "Events", label = "Patrol Heli",  flag = "w_heli",    dist = "w_heli_d",    dd = 3000, cont = { "PatrolHeli" }, static = false },
+		{ sec = "Events", label = "Bradley",      flag = "w_bradley", dist = "w_bradley_d", dd = 2000, cont = { "BradleyAPC" }, static = false },
+	}
+	local WORLD_SEC_COLOR = {
+		Nodes = Color3.fromRGB(120, 200, 120), Pickups = Color3.fromRGB(170, 230, 120),
+		Loot = Color3.fromRGB(255, 180, 80), Mobs = Color3.fromRGB(255, 100, 100),
+		["World Items"] = Color3.fromRGB(120, 200, 255), Vehicles = Color3.fromRGB(200, 160, 255),
+		Events = Color3.fromRGB(255, 220, 100),
+	}
+
+	local MAX_SLOTS = 60
+	local pool = {}
+
+	local function hideFrom(n)
+		for i = n, #pool do
+			pool[i].Visible = false
+		end
+	end
+
+	local function slot(i)
+		local s = pool[i]
+		if not s then
+			s = new("TextLabel", {
+				Parent = espLayer, BackgroundTransparency = 1,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Size = UDim2.fromOffset(160, 28),
+				FontFace = pfont(Enum.FontWeight.Bold), Text = "", TextSize = tonumber(Flags.w_font) or 13,
+				TextColor3 = Color3.fromRGB(255, 255, 255),
+				TextStrokeTransparency = 0.4, TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+				TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center,
+				Visible = false, ZIndex = hudLayer0,
+			})
+			pool[i] = s
+		end
+		return s
+	end
+
+	local function objPos(m)
+		if not m then return nil end
+		local okIsPart, isPart = pcall(function() return m:IsA("BasePart") end)
+		if okIsPart and isPart then return m.Position end
+		if m.PrimaryPart then return m.PrimaryPart.Position end
+		local hrp = nil
+		pcall(function() hrp = m:FindFirstChild("HumanoidRootPart") end)
+		if hrp then return hrp.Position end
+		local ok, cf = pcall(function() return m:GetPivot() end)
+		if ok and cf then return cf.Position end
+		return nil
+	end
+
+	-- position cache for static containers; rebuilt if the folder instance is
+	-- replaced (respawn / map reload) so a stale cache can't persist
+	local posCache, cacheFolder = {}, {}
+	local function ensureCache(cn)
+		local folder = workspace:FindFirstChild(cn)
+		if not folder then posCache[cn] = nil; cacheFolder[cn] = nil; return nil end
+		if posCache[cn] and cacheFolder[cn] == folder then return posCache[cn] end
+		local map = {}
+		for _, m in ipairs(folder:GetChildren()) do
+			local p = objPos(m)
+			if p then map[m] = p end
+		end
+		posCache[cn] = map
+		cacheFolder[cn] = folder
+		pcall(function()
+			trackConnection(folder.ChildAdded:Connect(function(m)
+				task.defer(function()
+					if cacheFolder[cn] == folder then
+						local p = objPos(m)
+						if p then map[m] = p end
+					end
+				end)
+			end))
+			trackConnection(folder.ChildRemoved:Connect(function(m) map[m] = nil end))
+		end)
+		return map
+	end
+
+	local lastGather, lastRender, lastCount = 0, 0, 0
+	local gpool = {}
+	local gcount = 0
+	local function gpush(pos, label, color, d)
+		gcount = gcount + 1
+		local e = gpool[gcount]
+		if not e then e = {}; gpool[gcount] = e end
+		e.pos, e.label, e.color, e.d = pos, label, color, d
+	end
+
+	trackConnection(RunService.Heartbeat:Connect(function()
+		if not Flags.w_enabled then hideFrom(1); return end
+		local cam = workspace.CurrentCamera
+		if not cam then hideFrom(1); return end
+
+		local now = os.clock()
+		if now - lastGather > 0.1 then
+			lastGather = now
+			gcount = 0
+			gpool[1] = nil
+			local lpos
+			local char = LocalPlayer.Character
+			if char then
+				pcall(function()
+					local lhrp = char:FindFirstChild("HumanoidRootPart")
+					if lhrp then lpos = lhrp.Position end
+				end)
+			end
+			if lpos then
+				pcall(function()
+					for _, cat in ipairs(WORLD_CATS) do
+						if Flags[cat.flag] then
+							local dd = tonumber(Flags[cat.dist]) or cat.dd
+							local col = WORLD_SEC_COLOR[cat.sec] or Color3.fromRGB(255, 255, 255)
+							local isStatic = cat.static ~= false
+							for _, cn in ipairs(cat.cont) do
+								if isStatic then
+									local map = ensureCache(cn)
+									if map then
+										for m, pos in pairs(map) do
+											if m and m.Parent and ((not cat.match) or cat.match(m.Name)) then
+												local d = (pos - lpos).Magnitude
+												if d <= dd then gpush(pos, cat.useName and m.Name or cat.label, col, d) end
+											end
+										end
+									end
+								else
+									local folder = workspace:FindFirstChild(cn)
+									if folder then
+										local kids = nil
+										pcall(function() kids = cat.deep and folder:GetDescendants() or folder:GetChildren() end)
+										if kids then
+											for _, m in ipairs(kids) do
+												if m then
+													local okKind = true
+													if cat.deep then
+														okKind = false
+														pcall(function() okKind = m:IsA("Model") end)
+													end
+													if okKind and ((not cat.match) or cat.match(m.Name)) then
+														local pos = objPos(m)
+														if pos then
+															local d = (pos - lpos).Magnitude
+															if d <= dd then gpush(pos, cat.useName and m.Name or cat.label, col, d) end
+														end
+													end
+												end
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end)
+			end
+			for i = gcount + 1, lastCount do gpool[i] = nil end
+			lastCount = gcount
+			pcall(function() table.sort(gpool, function(a, b) return a.d < b.d end) end)
+			if gcount > MAX_SLOTS then
+				gcount = MAX_SLOTS
+				gpool[gcount + 1] = nil
+			end
+		end
+
+		local nowR = os.clock()
+		if nowR - lastRender < 1 / 30 then return end
+		lastRender = nowR
+
+		local fontSize = tonumber(Flags.w_font) or 13
+		local n = 0
+		for i = 1, gcount do
+			local g = gpool[i]
+			local okS, sp, on = pcall(function() return cam:WorldToViewportPoint(g.pos) end)
+			if okS and on and sp and sp.Z and sp.Z > 0 then
+				n = n + 1
+				local s = slot(n)
+				s.TextSize = fontSize
+				s.Text = tostring(g.label) .. "\n[" .. tostring(math.floor(g.d + 0.5)) .. "m]"
+				s.TextColor3 = g.color
+				s.Position = UDim2.fromOffset(sp.X, sp.Y)
+				s.Visible = true
+			end
+		end
+		hideFrom(n + 1)
+	end))
+end)()
 
 -- ============ boot ============
 do -- auto-load the config starred in Settings (if any)
