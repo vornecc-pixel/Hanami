@@ -10340,6 +10340,13 @@ pcall(installBowHeldView)
 				local method = getnamecallmethod()
 				if method == "FireServer" then
 					if self == FIRE_REMOTE then
+						-- weapon mods: re-zero the (possibly lazily built) tables
+						-- synchronously right here, on every fire — a shot can
+						-- never go out with unmodded recoil/spread left over from
+						-- a re-equip
+						if type(Hanami._weaponModsApply) == "function" then
+							pcall(Hanami._weaponModsApply)
+						end
 						local a = { ... }
 						local tgt = _saTarget
 						if tgt and typeof(a[1]) == "Vector3" then
@@ -10631,8 +10638,12 @@ end)()
 	local lastTool = nil -- last equipped tool; re-equipping builds fresh weapon
 	                   -- tables, so the cache must drop immediately or the
 	                   -- zeroed stats "slip" and recoil comes back
+	local rescanUntil = 0 -- aggressive re-scan window right after an equip:
+	                   -- the game may build the new gun's def/state tables
+	                   -- lazily (draw / first shot), which is what used to
+	                   -- let recoil "slip" for one shot before it reset
 
-	trackConnection(RunService.Heartbeat:Connect(function()
+	local function applyOnce()
 		-- instant re-equip detection: when the held tool changes, drop the
 		-- table cache and re-scan now — mods apply on this same frame instead
 		-- of "slipping" back to recoil the moment a gun is re-drawn
@@ -10641,6 +10652,7 @@ end)()
 		if toolNow ~= lastTool then
 			lastTool = toolNow
 			lastFind = 0
+			rescanUntil = os.clock() + 1.5
 			pcall(refind)
 		end
 
@@ -10656,9 +10668,14 @@ end)()
 		local active = noRec or noSpr or noSway or iAds or autoF or rapid or iCharge or fastCycle
 
 		if active then
-			-- filtergc is expensive: only re-scan when we have nothing cached
 			local now = os.clock()
-			if now - lastFind > 5 and (#defs == 0 or #states == 0 or #bows == 0) then
+			if now < rescanUntil and now - lastFind > 0.05 then
+				-- inside the post-equip window: re-scan ~every frame (50 ms) so
+				-- lazily built tables get zeroed within a frame of existing
+				lastFind = now
+				pcall(refind)
+			elseif now - lastFind > 5 and (#defs == 0 or #states == 0 or #bows == 0) then
+				-- filtergc is expensive: only re-scan when we have nothing cached
 				lastFind = now
 				pcall(refind)
 			end
@@ -10778,7 +10795,33 @@ end)()
 				end
 			end
 		end
-	end))
+	end
+	trackConnection(RunService.Heartbeat:Connect(applyOnce))
+
+	-- equip-time hook: ChildAdded fires synchronously the moment a Tool
+	-- enters the character (and on respawn) — zero the fresh weapon tables
+	-- RIGHT THEN instead of some frames into the draw. This plus the
+	-- post-equip rescan window is what makes the mods immediate with
+	-- no recoil slip.
+	local function onTool(tool)
+		if not (tool and tool:IsA("Tool")) then return end
+		lastTool = nil
+		lastFind = 0
+		rescanUntil = os.clock() + 1.5
+		pcall(refind)
+		pcall(applyOnce)
+	end
+	local function hookChar(char)
+		if not char then return end
+		trackConnection(char.ChildAdded:Connect(onTool))
+		for _, child in ipairs(char:GetChildren()) do onTool(child) end
+	end
+	hookChar(LocalPlayer.Character)
+	pcall(function() trackConnection(LocalPlayer.CharacterAdded:Connect(hookChar)) end)
+
+	-- the fire path re-zeroes synchronously right before the packet goes
+	-- out, so even tables created this frame can't carry a slip
+	Hanami._weaponModsApply = applyOnce
 
 	trackConnection({ Disconnect = function()
 		for def in pairs(origDef) do pcall(restore, def) end
