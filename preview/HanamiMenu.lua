@@ -1021,18 +1021,15 @@ end
 -- accumulates wall time here; the Settings > Universal Checker panel reads
 -- it back at 2 Hz: which subsystem is eating the frame, and by how much.
 Hanami.Perf = (function()
-	local Perf = { order = {}, total = {}, count = {}, worst = {}, acc = {}, errors = {} }
+	local Perf = { order = {}, worst = {}, acc = {}, errors = {} }
 	local perfUnpack = unpack or (table and table.unpack)
 	local function perfTick(name, dt)
 		if not name then return end
-		local t = Perf.total[name]
-		if not t then
-			Perf.total[name], Perf.count[name], Perf.worst[name], Perf.acc[name] = dt, 1, dt, dt
+		if not Perf.worst[name] then
+			Perf.worst[name], Perf.acc[name] = dt, dt
 			Perf.order[#Perf.order + 1] = name
 			return
 		end
-		Perf.total[name] = t + dt
-		Perf.count[name] = Perf.count[name] + 1
 		Perf.acc[name] = (Perf.acc[name] or 0) + dt
 		if dt > Perf.worst[name] then Perf.worst[name] = dt end
 	end
@@ -1048,7 +1045,7 @@ Hanami.Perf = (function()
 			error(results[2], 0)
 		end
 	end
-	local function perfRows()
+	local function perfRows(frames)
 		local out, grand = {}, 0
 		for _, name in ipairs(Perf.order) do
 			local acc = Perf.acc[name] or 0
@@ -1056,18 +1053,17 @@ Hanami.Perf = (function()
 			out[#out + 1] = {
 				name = name,
 				windowMs = acc * 1000,
-				avg = (Perf.count[name] and Perf.count[name] > 0) and (Perf.total[name] / Perf.count[name]) * 1000 or 0,
+				avg = (frames and frames > 0) and (acc * 1000 / frames) or acc * 1000,
 				worst = (Perf.worst[name] or 0) * 1000,
 				errors = Perf.errors[name] or 0,
 			}
 			Perf.acc[name] = 0
-			Perf.count[name] = 0
 		end
 		table.sort(out, function(a, b) return a.windowMs > b.windowMs end)
 		return out, grand * 1000
 	end
 	local function perfReset()
-		Perf.total, Perf.count, Perf.worst, Perf.acc, Perf.errors = {}, {}, {}, {}, {}
+		Perf.worst, Perf.acc, Perf.errors = {}, {}, {}
 	end
 	return { wrap = perfWrap, tick = perfTick, rows = perfRows, reset = perfReset }
 end)()
@@ -9095,8 +9091,13 @@ end)()
 		acc = 0
 		local snap = { fps = fpsSmooth, frames = frames }
 		frames = 0
-		if not Flags.checker_enabled then return end
-		local out, grand = Hanami.Perf.rows()
+		if not Flags.checker_enabled then
+			-- drain the accumulator so the first window after re-enabling isn't a
+			-- giant "since forever" number
+			Hanami.Perf.rows(snap.frames)
+			return
+		end
+		local out, grand = Hanami.Perf.rows(snap.frames)
 		lastSnapshot = out
 		local grandPerFrame = (snap.frames > 0) and (grand / snap.frames) or grand
 		local msFrame = 1000 / math.max(snap.fps, 1)
@@ -12781,30 +12782,33 @@ end)()
 		for k, v in pairs(o) do pcall(function() def[k] = v end) end
 	end
 
-	pcall(refind)
-	local lastFind = os.clock()
+	-- bounded auto-scanning: on a huge heap ONE filtergc triple-scan can stall
+	-- the game for seconds (observed: 4.5 s in a single call). When scans keep
+	-- coming back empty (executor can't surface the def tables), stop bothering
+	-- — and never scan while no weapon mod is on at all.
+	local refindBudget = 6
+	local scanExhausted = false
+	local lastFind = 0 -- 0 = never scanned; the first active frame triggers one
 	local lastTool = nil -- last equipped tool; re-equipping builds fresh weapon
+	local hadActive = false
+	local function refindBudgeted()
+		if scanExhausted then return false end
+		pcall(refind)
+		local after = #defs + #states + #bows
+		if after == 0 then
+			refindBudget = refindBudget - 1
+			if refindBudget <= 0 then scanExhausted = true end
+		end
+		lastFind = os.clock()
+		return true
+	end
 	local wmApplyAt = 0
 	                   -- tables, so the cache must drop immediately or the
 	                   -- zeroed stats "slip" and recoil comes back
 
 	trackConnection(RunService.Heartbeat:Connect(Hanami.Perf.wrap("Weapon mods apply", function()
-		-- instant re-equip detection: when the held tool changes, drop the
-		-- table cache and re-scan now — mods apply on this same frame instead
-		-- of "slipping" back to recoil the moment a gun is re-drawn
 		local charNow = LocalPlayer.Character
 		local toolNow = charNow and charNow:FindFirstChildOfClass("Tool")
-		if toolNow ~= lastTool then
-			lastTool = toolNow
-			lastFind = 0
-			pcall(refind)
-		end
-
-		-- apply pass at 10 Hz — idempotent writes to the shared weapon-def
-		-- tables, no per-frame cadence needed (tool-change refind stays instant)
-		local wmNow = os.clock()
-		if wmNow - wmApplyAt < 0.1 then return end
-		wmApplyAt = wmNow
 
 		local noRec   = Flags.wm_norecoil
 		local noSpr   = Flags.wm_nospread
@@ -12817,12 +12821,35 @@ end)()
 		local fastCycle = Flags.wm_fastcycle
 		local active = noRec or noSpr or noSway or iAds or autoF or rapid or iCharge or fastCycle
 
+		-- mod just turned on after being off: fresh scan budget
+		if active and not hadActive then
+			hadActive = true
+			refindBudget, scanExhausted, lastFind = 6, false, 0
+		elseif not active then
+			hadActive = false
+		end
+
+		-- apply pass at 10 Hz — idempotent writes to the shared weapon-def
+		-- tables, no per-frame cadence needed (tool-change refind stays instant)
+		local wmNow = os.clock()
+		if wmNow - wmApplyAt < 0.1 then return end
+		wmApplyAt = wmNow
+
+		-- instant re-equip detection, only while mods are on: a 3 GB heap must
+		-- never eat a triple filtergc scan while you're not using them
+		if toolNow ~= lastTool then
+			lastTool = toolNow
+			if active then
+				refindBudgeted()
+			end
+		end
+
 		if active then
-			-- filtergc is expensive: only re-scan when we have nothing cached
+			-- filtergc is expensive: only re-scan when we have nothing cached,
+			-- at most every 30 s, and stop entirely after 6 empty scans
 			local now = os.clock()
-			if now - lastFind > 5 and (#defs == 0 or #states == 0 or #bows == 0) then
-				lastFind = now
-				pcall(refind)
+			if now - lastFind > 30 and (#defs == 0 or #states == 0 or #bows == 0) then
+				refindBudgeted()
 			end
 
 			-- weapon defs (stats)
@@ -12969,15 +12996,19 @@ end)()
 	if type(filtergc) ~= "function" then return end
 	local clientTable = nil
 	local retryAt = 0
+	local attempts = 0
+	local MAX_ATTEMPTS = 6
 	local function findClientTable()
 		local now = os.clock()
 		-- Once found, the module table never moves: cache it forever. When NOT
-		-- found, retry at 0.5 Hz MAX — the old version re-ran filtergc on every
-		-- single frame, a full-game table scan that floors
-		-- the framerate to single digits.
+		-- found, retry at 0.2 Hz and give up after a few attempts — on a huge
+		-- heap each filtergc scan can cost seconds, and an empty answer is a
+		-- stable answer until the game reloads.
 		if clientTable then return clientTable end
+		if attempts >= MAX_ATTEMPTS then return nil end
 		if now < retryAt then return nil end
-		retryAt = now + 2
+		retryAt = now + 5
+		attempts = attempts + 1
 		local ok, res = pcall(filtergc, "table", { Keys = { "pendingClick", "sprint" } }, false)
 		if ok and type(res) == "table" then
 			for _, t in ipairs(res) do
@@ -12994,7 +13025,7 @@ end)()
 		return clientTable
 	end
 	trackConnection(RunService.Heartbeat:Connect(function()
-		if not Flags.shoot_while_running then return end
+		if not Flags.shoot_while_running then attempts = 0; return end
 		local tbl = findClientTable()
 		if tbl then
 			pcall(function() tbl.sprint = 0 end)
