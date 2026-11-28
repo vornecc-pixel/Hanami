@@ -960,6 +960,68 @@ local content = new("Frame", {
 	ZIndex = 2,
 })
 
+-- status line: pinned player · distance · finder match count (updates 2 Hz)
+;(function()
+	local strip = new("Frame", {
+		Name = "StatusLineStrip",
+		Parent = patternHolder,
+		Position = UDim2.fromOffset(SIDEBAR_W + 1, 39),
+		Size = UDim2.new(1, -SIDEBAR_W - 2, 0, 15),
+		BackgroundColor3 = Color3.fromRGB(16, 16, 16),
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	})
+	local statusLabel = new("TextLabel", {
+		Parent = strip,
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -24, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "no pin   ·   finder off",
+		TextColor3 = TEXT_FAINT,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextSize = 9,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 3,
+	})
+	-- content host shifts down to make room
+	content.Position = UDim2.fromOffset(SIDEBAR_W + 1, 55)
+	content.Size = UDim2.new(1, -SIDEBAR_W - 2, 1, -60)
+
+	local RunService = game:GetService("RunService")
+	local accum = 0
+	trackConnection(RunService.Heartbeat:Connect(function(dt)
+		accum = accum + dt
+		if accum < 0.5 then
+			return
+		end
+		accum = 0
+		local bits = {}
+		pcall(function()
+			local pinned = HanamiFinder.pinned and HanamiFinder.pinned()
+			if pinned then
+				local distText = "--"
+				local char = LocalPlayer.Character
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
+				local thrp = pinned.Character and pinned.Character:FindFirstChild("HumanoidRootPart")
+				if hrp and thrp then
+					distText = math.floor((hrp.Position - thrp.Position).Magnitude + 0.5) .. "m"
+				end
+				bits[#bits + 1] = "PIN " .. tostring(pinned.Name) .. " · " .. distText
+			else
+				bits[#bits + 1] = "no pin"
+			end
+			local res = (Flags.item_finder and HanamiFinder.results and HanamiFinder.results()) or nil
+			if res then
+				bits[#bits + 1] = #res .. " finder match" .. (#res == 1 and "" or "es")
+			else
+				bits[#bits + 1] = "finder off"
+			end
+		end)
+		statusLabel.Text = table.concat(bits, "   ·   ")
+	end))
+end)()
+
 -- footer hint (menu key indicator)
 local footer = new("Frame", {
 	Name = "Footer",
@@ -6479,11 +6541,11 @@ end)
 HanamiUI.BUILD_TAB = "Players"
 local playersPage = makePage("Players")
 local rosterSection = makeSection(playersPage, "Roster")
-local rosterRowMap = {}
+local rosterRowMap = {} -- row -> { key, plr, name, sub, pin, badge }
 local rosterQuery = ""
 local function applyRosterFilter()
-	for row, key in pairs(rosterRowMap) do
-		row.Visible = (rosterQuery == "" or key:find(rosterQuery, 1, true) ~= nil)
+	for row, info in pairs(rosterRowMap) do
+		row.Visible = (rosterQuery == "" or info.key:find(rosterQuery, 1, true) ~= nil)
 	end
 end
 local searchOrder = nextRow()
@@ -6550,26 +6612,102 @@ refreshRoster = function()
 		TextXAlignment = Enum.TextXAlignment.Left,
 	})
 	for _, plr in ipairs(current) do
+		local isSelf = (plr == LocalPlayer)
 		local row = new("Frame", {
 			Parent = rosterHolder,
-			Size = UDim2.new(1, 0, 0, 22),
+			Size = UDim2.new(1, 0, 0, 32),
 			BackgroundTransparency = 1,
 		})
-		local plrLabel = new("TextLabel", {
+		local nameLabel = new("TextLabel", {
 			Parent = row,
-			Position = UDim2.fromOffset(4, 0),
-			Size = UDim2.new(1, -8, 1, 0),
+			Position = UDim2.fromOffset(4, 1),
+			Size = UDim2.new(1, -120, 0, 15),
 			BackgroundTransparency = 1,
-			Text = string.format("%s   ·   %d", plr.Name, plr.UserId),
-			TextColor3 = (plr == LocalPlayer) and ACCENT or TEXT,
-			FontFace = pfont(Enum.FontWeight.Regular),
+			Text = plr.Name,
+			TextColor3 = isSelf and ACCENT or TEXT,
+			FontFace = pfont(Enum.FontWeight.Bold),
 			TextSize = 12,
 			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 		})
-		if plr == LocalPlayer then
-			reg(plrLabel, "text")
+		if isSelf then
+			reg(nameLabel, "text")
 		end
-		rosterRowMap[row] = string.format("%s %d", plr.Name, plr.UserId):lower()
+		local subLabel = new("TextLabel", {
+			Parent = row,
+			Position = UDim2.fromOffset(4, 16),
+			Size = UDim2.new(1, -120, 0, 12),
+			BackgroundTransparency = 1,
+			Text = string.format("%d · --m", plr.UserId),
+			TextColor3 = TEXT_FAINT,
+			FontFace = pfont(Enum.FontWeight.Regular),
+			TextSize = 9,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		local badge = new("TextLabel", {
+			Parent = row,
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -52, 0.5, 0),
+			Size = UDim2.fromOffset(44, 12),
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = C_STAFF,
+			FontFace = pfont(Enum.FontWeight.Bold),
+			TextSize = 8,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Visible = false,
+		})
+		local pinBtn
+		if isSelf then
+			pinBtn = new("TextLabel", {
+				Parent = row,
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, 0, 0.5, 0),
+				Size = UDim2.fromOffset(46, 18),
+				BackgroundTransparency = 1,
+				Text = "YOU",
+				TextColor3 = TEXT_FAINT,
+				FontFace = pfont(Enum.FontWeight.Bold),
+				TextSize = 10,
+				TextXAlignment = Enum.TextXAlignment.Right,
+			})
+		else
+			pinBtn = new("TextButton", {
+				Parent = row,
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, 0, 0.5, 0),
+				Size = UDim2.fromOffset(46, 18),
+				BackgroundColor3 = BTN_TOP,
+				BorderSizePixel = 0,
+				Text = "PIN",
+				TextColor3 = BTN_TEXT,
+				FontFace = pfont(Enum.FontWeight.Bold),
+				TextSize = 9,
+				AutoButtonColor = false,
+			})
+			gradientV(pinBtn, BTN_TOP, BTN_BOTTOM)
+			new("UIStroke", { Parent = pinBtn, Color = Color3.fromRGB(8, 8, 8), Thickness = 1 })
+			pinBtn.MouseButton1Click:Connect(function()
+				local pinned = HanamiFinder.pinned and HanamiFinder.pinned()
+				if pinned == plr then
+					if HanamiFinder.unpin then HanamiFinder.unpin() end
+					pcall(function() Hanami.Notify("Players", "Unpinned " .. plr.Name, 1.5) end)
+				else
+					if HanamiFinder.pin and HanamiFinder.pin(plr) then
+						pcall(function() Hanami.Notify("Players", "Pinned " .. plr.Name .. " — Target Info Viewer stays on them", 2) end)
+					end
+				end
+			end)
+		end
+		rosterRowMap[row] = {
+			key = string.format("%s %d", plr.Name, plr.UserId):lower(),
+			plr = plr,
+			name = nameLabel,
+			sub = subLabel,
+			pin = pinBtn,
+			badge = badge,
+		}
 	end
 	applyRosterFilter()
 end
@@ -6577,7 +6715,50 @@ makeButton(rosterSection, "Refresh players", function()
 	refreshRoster()
 end)
 refreshRoster()
-makeLabel(rosterSection, "Local reference only — lists players in your server. Nothing is sent anywhere.")
+;(function() -- 2 Hz hub refresh: distance, staff badge, pinned highlight
+	local RunService = game:GetService("RunService")
+	local accum = 0
+	trackConnection(RunService.Heartbeat:Connect(function(dt)
+		accum = accum + dt
+		if accum < 0.5 then
+			return
+		end
+		accum = 0
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local pinned = HanamiFinder.pinned and HanamiFinder.pinned()
+		for row, info in pairs(rosterRowMap) do
+			pcall(function()
+				local plr = info.plr
+				local dist
+				if hrp and plr.Character then
+					local thrp = plr.Character:FindFirstChild("HumanoidRootPart")
+					if thrp then
+						dist = math.floor((hrp.Position - thrp.Position).Magnitude + 0.5)
+					end
+				end
+				info.sub.Text = string.format("%d · %s", plr.UserId, dist and (dist .. "m") or "--m")
+				local tag = staffInfoOf(plr).tag
+				if tag then
+					info.badge.Text = tag
+					info.badge.Visible = true
+				else
+					info.badge.Visible = false
+				end
+				local isPinned = (pinned ~= nil and pinned == plr)
+				if plr == LocalPlayer then
+					-- leave the YOU tag alone
+				else
+					info.pin.Text = isPinned and "PINNED" or "PIN"
+					info.pin.BackgroundColor3 = isPinned and ACCENT or BTN_TOP
+					info.pin.TextColor3 = isPinned and Color3.fromRGB(20, 20, 10) or BTN_TEXT
+				info.name.TextColor3 = isPinned and ACCENT or TEXT
+				end
+			end)
+		end
+	end))
+end)()
+makeLabel(rosterSection, "Local reference only — lists players in your server. Distance and staff tag poll locally. PIN pins them for the Target Info / Inventory viewers and the Item Finder. Nothing is sent anywhere.")
 
 -- ============ tabs: Settings gear in the rail, the rest in the top bar ============
 local TAB_DEFS = {
