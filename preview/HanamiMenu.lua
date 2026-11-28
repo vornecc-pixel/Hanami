@@ -509,6 +509,7 @@ local DEFAULTS = {
 	tracer_color = "#00FFFF",
 	tracer_width = 0.07,
 	tracer_lifetime = 0.35,
+	tracer_style = "Beam",     -- Beam | Trail | Dual Rail | Sparks
 	-- Arsenal: skin changer (17 guns × 12 skins, visual only)
 	skins_unlock = true,
 	skins_gun = "Assault Rifle",
@@ -535,6 +536,10 @@ local DEFAULTS = {
 	esp_offscreen_arrows = true,
 	esp_visible_color = "GREEN",
 	esp_occluded_color = "RED",
+	esp_box_color = "",     -- "" = follow visible/occluded (auto)
+	esp_tracer_color = "",
+	esp_skeleton_color = "",
+	esp_arrow_color = "",
 	esp_range = 5000,        -- m
 	arrow_size = 18,         -- px
 	arrow_text_size = 9,     -- px
@@ -542,6 +547,13 @@ local DEFAULTS = {
 	fv_fullbright = false,
 	fv_nofog = false,
 	fv_timecycle = "Default",
+	w_color_nodes = "#78C878",
+	w_color_pickups = "#AAE678",
+	w_color_loot = "#FFB450",
+	w_color_mobs = "#FF6464",
+	w_color_items = "#78C8FF",
+	w_color_vehicles = "#C8A0FF",
+	w_color_events = "#FFDC64",
 	-- Misc / Exploits
 	speed_enabled = false,
 	spd_value = 5,           -- extra studs on top of WalkSpeed, 1–10
@@ -561,6 +573,7 @@ local DEFAULTS = {
 	item_finder = false,
 	target_range = 5000,     -- m, crosshair target search distance
 	panel_opacity = 72,      -- % (100 = fully opaque panels)
+	hud_overlay_anim = "Slide & fade",  -- Target Info / Inventory show-hide animation
 	-- Game HUD chrome (what the embedded HUD replaces or scales)
 	hide_game_belt = false,
 	hide_game_hud = false,
@@ -3033,6 +3046,17 @@ local function visColor(visible)
 	local key = visible and Flags.esp_visible_color or Flags.esp_occluded_color
 	return HanamiColor.parse(key, visible and VIS_COLORS.GREEN or OCC_COLORS.RED)
 end
+-- per-feature override: "" (default) follows the visible/occluded pair exactly
+local function featureColor(flagKey, visible)
+	local key = tostring(Flags[flagKey] or "")
+	if key == "" then
+		return visColor(visible)
+	end
+	local ok, c = pcall(function()
+		return HanamiColor.parse(key, visible and VIS_COLORS.GREEN or OCC_COLORS.RED)
+	end)
+	return (ok and c) or visColor(visible)
+end
 local function losVisible(c, pos)
 	local cam = workspace.CurrentCamera
 	if not cam or not params then return true end
@@ -3167,6 +3191,10 @@ local function renderESP()
 							visible = vc.v
 						end
 						local col = visColor(visible)
+					local boxCol = featureColor("esp_box_color", visible)
+					local tracerCol = featureColor("esp_tracer_color", visible)
+					local skelCol = featureColor("esp_skeleton_color", visible)
+					local arrowCol = featureColor("esp_arrow_color", visible)
 
 						if chamsOn and head then
 							local ch = chamFor(c)
@@ -3222,13 +3250,13 @@ local function renderESP()
 
 									local thick = selected and 2 or 1
 									local trans = cornered and 1 or (selected and 0.05 or 0.4)
-									if cell.lc ~= col then
-										cell.lc = col
-										cell.stroke.Color = col
-										cell.name.TextColor3 = col
-										cell.dist.TextColor3 = col
+									if cell.lc ~= boxCol then
+										cell.lc = boxCol
+										cell.stroke.Color = boxCol
+										cell.name.TextColor3 = boxCol
+										cell.dist.TextColor3 = boxCol
 										cell.hpBg.BackgroundColor3 = Color3.fromRGB(30, 32, 36)
-										for _, f in ipairs(cell.corners) do f.BackgroundColor3 = col end
+										for _, f in ipairs(cell.corners) do f.BackgroundColor3 = boxCol end
 									end
 									if cell.lt ~= thick then cell.lt = thick; cell.stroke.Thickness = thick end
 									if cell.ltr ~= trans then cell.ltr = trans; cell.stroke.Transparency = trans end
@@ -3242,15 +3270,15 @@ local function renderESP()
 									if cell.lfill ~= filled then
 										cell.lfill = filled
 										if filled then
-											cell.box.BackgroundColor3 = col
+											cell.box.BackgroundColor3 = boxCol
 											cell.box.BackgroundTransparency = 0.78
 										else
 											cell.box.BackgroundTransparency = 1
 										end
 									end
-									if filled and cell.lbg ~= col then
-										cell.lbg = col
-										cell.box.BackgroundColor3 = col
+									if filled and cell.lbg ~= boxCol then
+										cell.lbg = boxCol
+										cell.box.BackgroundColor3 = boxCol
 									end
 
 									if cell.lname ~= p.DisplayName then
@@ -3286,7 +3314,7 @@ local function renderESP()
 									-- tracer: line from bottom-centre of the screen to this box
 									if tracersOn and usedLine < LINE_POOL then
 										usedLine = usedLine + 1
-										placeLine(lineCells[usedLine], cx, vp.Y, bx, py + ph, col)
+										placeLine(lineCells[usedLine], cx, vp.Y, bx, py + ph, tracerCol)
 									end
 								end
 							elseif arrowsOn and usedArrow < ARROW_POOL then
@@ -3314,12 +3342,12 @@ local function renderESP()
 									a.arrow.Visible = true
 									a.arrow.Position = UDim2.fromOffset(ax, ay)
 									a.arrow.Rotation = math.deg(math.atan(ady, adx)) - 90 -- DLL_ARROW points down at rest
-									a.arrow.ImageColor3 = col
+									a.arrow.ImageColor3 = arrowCol
 									a.dist.Visible = true
 									local off = arrowSize * 0.5 + 6
 									a.dist.Position = UDim2.fromOffset(ax - adx * off, ay - ady * off)
 									a.dist.Text = string.format("%dm", math.floor(dist + 0.5))
-									a.dist.TextColor3 = col
+									a.dist.TextColor3 = arrowCol
 								end
 							end
 
@@ -3331,7 +3359,7 @@ local function renderESP()
 										local b = cam:WorldToViewportPoint(seg.b.Position)
 										if a.Z > 0 and b.Z > 0 then
 											usedLine = usedLine + 1
-											placeLine(lineCells[usedLine], a.X, a.Y, b.X, b.Y, col)
+											placeLine(lineCells[usedLine], a.X, a.Y, b.X, b.Y, skelCol)
 										end
 									end
 								end
@@ -3692,6 +3720,15 @@ end
 local slotClock, beltClock, staffClock, invClockTick = 0, 0, 0, 0
 local lowFpsClock = 0
 local lowFpsActive = false
+
+-- overlay show/hide animation style (Target Info card + Inventory panel)
+local function hudAnimStyle()
+	local s = tostring(Flags.hud_overlay_anim or "Slide & fade")
+	if s ~= "Slide & fade" and s ~= "Slide" and s ~= "Fade" and s ~= "Instant" then
+		s = "Slide & fade"
+	end
+	return s
+end
 pcall(function()
 	trackConnection(UserInputService.WindowFocusReleased:Connect(function() lowFpsActive = true end))
 	trackConnection(UserInputService.WindowFocused:Connect(function() lowFpsActive = false end))
@@ -3830,11 +3867,25 @@ if RunServiceE and RunServiceE.RenderStepped then
 			local cam = workspace.CurrentCamera
 			if not shown then
 				shown = true
-				card.GroupTransparency = 1
+				local style = hudAnimStyle()
+				local offPos = UDim2.new(cardRestPos.X.Scale, cardRestPos.X.Offset, cardRestPos.Y.Scale, cardRestPos.Y.Offset - (CARD_REST - CARD_OFF))
 				card.Visible = true
-				card.GroupTransparency = 1
-				card.Position = UDim2.new(cardRestPos.X.Scale, cardRestPos.X.Offset, cardRestPos.Y.Scale, cardRestPos.Y.Offset - (CARD_REST - CARD_OFF))
-				tween(card, { GroupTransparency = 0, Position = cardRestPos }, 0.18, Enum.EasingStyle.Quad)
+				if style == "Instant" then
+					card.Position = cardRestPos
+					card.GroupTransparency = 0
+				elseif style == "Fade" then
+					card.Position = cardRestPos
+					card.GroupTransparency = 1
+					tween(card, { GroupTransparency = 0 }, 0.18, Enum.EasingStyle.Quad)
+				elseif style == "Slide" then
+					card.GroupTransparency = 0
+					card.Position = offPos
+					tween(card, { Position = cardRestPos }, 0.18, Enum.EasingStyle.Quad)
+				else -- Slide & fade
+					card.GroupTransparency = 1
+					card.Position = offPos
+					tween(card, { GroupTransparency = 0, Position = cardRestPos }, 0.18, Enum.EasingStyle.Quad)
+				end
 			end
 
 			setText(tName, targetName(model))
@@ -3934,12 +3985,27 @@ if RunServiceE and RunServiceE.RenderStepped then
 			accentBar.BackgroundTransparency = 0.25 + 0.35 * math.sin(os.clock() * 6)
 		elseif shown then
 			shown = false
-			tween(card, { GroupTransparency = 1, Position = UDim2.new(cardRestPos.X.Scale, cardRestPos.X.Offset, cardRestPos.Y.Scale, cardRestPos.Y.Offset - (CARD_REST - CARD_OFF)) }, 0.12, Enum.EasingStyle.Quad)
-			task.delay(0.15, function()
-				if not shown then
-					pcall(function() card.Visible = false end)
-				end
-			end)
+			local style = hudAnimStyle()
+			local offPos = UDim2.new(cardRestPos.X.Scale, cardRestPos.X.Offset, cardRestPos.Y.Scale, cardRestPos.Y.Offset - (CARD_REST - CARD_OFF))
+			if style == "Instant" then
+				pcall(function() card.GroupTransparency = 1 end)
+				pcall(function() card.Visible = false end)
+			elseif style == "Fade" then
+				tween(card, { GroupTransparency = 1 }, 0.12, Enum.EasingStyle.Quad)
+				task.delay(0.15, function()
+					if not shown then pcall(function() card.Visible = false end) end
+				end)
+			elseif style == "Slide" then
+				tween(card, { Position = offPos }, 0.12, Enum.EasingStyle.Quad)
+				task.delay(0.15, function()
+					if not shown then pcall(function() card.Visible = false end) end
+				end)
+			else -- Slide & fade
+				tween(card, { GroupTransparency = 1, Position = offPos }, 0.12, Enum.EasingStyle.Quad)
+				task.delay(0.15, function()
+					if not shown then pcall(function() card.Visible = false end) end
+				end)
+			end
 		end
 
 		renderESP()
@@ -3948,17 +4014,43 @@ if RunServiceE and RunServiceE.RenderStepped then
 		local invWant = Flags.inventory_viewer == true and currentPlr ~= nil
 		if invWant and not invShown then
 			invShown = true
+			local style = hudAnimStyle()
+			local offPos = UDim2.new(1, invPanel.Size.X.Offset + 30, invRestPos.Y.Scale, invRestPos.Y.Offset)
 			invPanel.Visible = true
-			invPanel.Position = UDim2.new(1, invPanel.Size.X.Offset + 30, invRestPos.Y.Scale, invRestPos.Y.Offset)
-			tween(invPanel, { Position = invRestPos }, 0.16, Enum.EasingStyle.Quad)
+			if style == "Instant" then
+				invPanel.Position = invRestPos
+				pcall(function() invPanel.BackgroundTransparency = 0 end)
+				pcall(function() invPanelInner.BackgroundTransparency = 0.28 end)
+			elseif style == "Fade" then
+				invPanel.Position = invRestPos
+				pcall(function() invPanel.BackgroundTransparency = 1 end)
+				pcall(function() invPanelInner.BackgroundTransparency = 1 end)
+				pcall(function() tween(invPanel, { BackgroundTransparency = 0 }, 0.18, Enum.EasingStyle.Quad) end)
+				pcall(function() tween(invPanelInner, { BackgroundTransparency = 0.28 }, 0.18, Enum.EasingStyle.Quad) end)
+			else -- Slide / Slide & fade (invPanel holds a ScrollingFrame, so no CanvasGroup fade)
+				invPanel.Position = offPos
+				pcall(function() invPanel.BackgroundTransparency = 0 end)
+				pcall(function() invPanelInner.BackgroundTransparency = 0.28 end)
+				tween(invPanel, { Position = invRestPos }, 0.16, Enum.EasingStyle.Quad)
+			end
 		elseif not invWant and invShown then
 			invShown = false
-			tween(invPanel, { Position = UDim2.new(1, invPanel.Size.X.Offset + 30, invRestPos.Y.Scale, invRestPos.Y.Offset) }, 0.16, Enum.EasingStyle.Quad)
-			task.delay(0.2, function()
-				if not invShown then
-					pcall(function() invPanel.Visible = false end)
-				end
-			end)
+			local style = hudAnimStyle()
+			local offPos = UDim2.new(1, invPanel.Size.X.Offset + 30, invRestPos.Y.Scale, invRestPos.Y.Offset)
+			if style == "Instant" then
+				pcall(function() invPanel.Visible = false end)
+			elseif style == "Fade" then
+				pcall(function() tween(invPanel, { BackgroundTransparency = 1 }, 0.14, Enum.EasingStyle.Quad) end)
+				pcall(function() tween(invPanelInner, { BackgroundTransparency = 1 }, 0.14, Enum.EasingStyle.Quad) end)
+				task.delay(0.16, function()
+					if not invShown then pcall(function() invPanel.Visible = false end) end
+				end)
+			else -- Slide / Slide & fade
+				tween(invPanel, { Position = offPos }, 0.16, Enum.EasingStyle.Quad)
+				task.delay(0.2, function()
+					if not invShown then pcall(function() invPanel.Visible = false end) end
+				end)
+			end
 		end
 
 		invClockTick = invClockTick + dt
@@ -4818,6 +4910,11 @@ UI.TIPS = {
 	tracer_color = "Tracer color.",
 	tracer_width = "Tracer thickness in studs.",
 	tracer_lifetime = "How long the tracer fades out, in seconds.",
+	tracer_style = "Tracer look: Beam (neon bolt, default), Trail (streaking light), Dual Rail (twin bolts), Sparks (bolt + debris).",
+	esp_box_color = "Boxes and names. Leave empty to follow the visible/occluded pair.",
+	esp_tracer_color = "ESP ground lines. Leave empty to follow the visible/occluded pair.",
+	esp_skeleton_color = "Skeleton bones. Leave empty to follow the visible/occluded pair.",
+	esp_arrow_color = "Off-screen arrows. Leave empty to follow the visible/occluded pair.",
 	skins_unlock = "Visual unlock: every skin appears owned in craft/shop menus and in the local ownership cache. Local only — nothing is purchased or sent anywhere.",
 	skins_gun = "Which weapon to skin. Each gun keeps its own pick.",
 	skins_skin = "Skin for the selected weapon. Applied live to your viewmodel, held tool and backpack.",
@@ -4900,8 +4997,8 @@ UI.TIPS = {
 	esp_range = "Maximum ESP distance in meters.",
 	arrow_size = "Off-screen arrow size in pixels.",
 	arrow_text_size = "Off-screen arrow distance label size in pixels.",
-	fv_fullbright = "State flag: want maximum lighting (no shadows/darkness). Apply from your code via Hanami.OnFlag.",
-	fv_nofog = "State flag: want fog disabled. Apply from your code via Hanami.OnFlag.",
+	fv_fullbright = "Fullbright (client-side): forces max ambient light, noon sun and no shadows. Re-applied every 2s if the game overwrites it.",
+	fv_nofog = "No fog (client-side): pushes fog to the horizon and flattens any Atmosphere effects the game uses. Re-applied every 2s.",
 	fv_timecycle = "Lighting time-of-day profile label. Applied by your own code.",
 	speed_enabled = "Speed override (OVX velocity method): sets your horizontal walk velocity. Works on foot; ignored while Climbing.",
 	spd_value = "Extra speed (studs): added on top of your own walk speed while moving (1–10). Works in both Move Mode directions.",
@@ -4919,6 +5016,14 @@ UI.TIPS = {
 	item_finder = "Search the item database, highlight holders in ESP, and pin a target for the viewers.",
 	target_range = "Maximum distance for crosshair target search, in meters.",
 	panel_opacity = "Opacity of the floating HUD panels. 100 = fully opaque.",
+	hud_overlay_anim = "How the Target Info / Inventory panels appear and disappear: Slide & fade, Slide, Fade or Instant.",
+	w_color_nodes = "World ESP text color for nodes (trees, rocks, ore). Click the swatch for the color wheel.",
+	w_color_pickups = "World ESP text color for pickups (hemp, wild plants, crops).",
+	w_color_loot = "World ESP text color for loot (crates, barrels, toolboxes, ore).",
+	w_color_mobs = "World ESP text color for mobs (scientists, animals, sleepers).",
+	w_color_items = "World ESP text color for world items (drops, backpacks).",
+	w_color_vehicles = "World ESP text color for vehicles.",
+	w_color_events = "World ESP text color for events (airdrop, patrol heli, bradley).",
 	hide_game_belt = "Hide the game's built-in belt/backpack bar.",
 	hide_game_hud = "Hide the game's built-in HUD chrome.",
 	hide_top_bar = "Hide the Roblox top bar where possible.",
@@ -5412,6 +5517,7 @@ local function makeDropdown(parent, labelText, flagName, options)
 		FontFace = pfont(Enum.FontWeight.Regular),
 		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		ZIndex = 6,
 	})
 	local caret = new("ImageLabel", {
@@ -5478,6 +5584,7 @@ local function makeDropdown(parent, labelText, flagName, options)
 			FontFace = pfont(Enum.FontWeight.Regular),
 			TextSize = 12,
 			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 			ZIndex = 45,
 		})
 		opt.MouseEnter:Connect(function() tween(opt, { BackgroundColor3 = ACCENT_SOFT }, 0.1) end)
@@ -5995,6 +6102,7 @@ do
 	local tracers = makeSection(colR, "Bullet Tracers")
 	makeToggle(tracers, "Enabled", "tracer_enabled")
 	HanamiColorRow(tracers, "Color", "tracer_color")
+	makeDropdown(tracers, "Style", "tracer_style", { "Beam", "Trail", "Dual Rail", "Sparks" })
 	makeSlider(tracers, "Thickness", "tracer_width", 0.04, 0.24, 0.01, " studs")
 	makeSlider(tracers, "Fade time", "tracer_lifetime", 0.1, 1.0, 0.05, "s")
 	makeButton(tracers, "Fire test tracer", function()
@@ -6071,6 +6179,11 @@ do
 	makeToggle(s2, "Chams occluded", "esp_chams_occluded")
 	HanamiColorRow(s2, "Visible color", "esp_visible_color")
 	HanamiColorRow(s2, "Occluded color", "esp_occluded_color")
+	makeLabel(s2, "Per-feature overrides — clear stock behavior: empty follows the visible/occluded pair (click a swatch to pin a color).")
+	HanamiColorRow(s2, "Box + name", "esp_box_color")
+	HanamiColorRow(s2, "Tracer lines", "esp_tracer_color")
+	HanamiColorRow(s2, "Skeleton", "esp_skeleton_color")
+	HanamiColorRow(s2, "Off-screen arrows", "esp_arrow_color")
 	do -- combined visible→occluded gradient strip (live)
 		local stripRow = baseRow(s2, 16)
 		local stripLabel = new("TextLabel", {
@@ -6123,6 +6236,15 @@ do
 	makeToggle(worldEsp, "Enabled", "w_enabled")
 	makeSlider(worldEsp, "Font size", "w_font", 8, 24, 1, "px")
 	makeLabel(worldEsp, "Draws name + distance for nodes, loot, mobs and events within their ranges.")
+
+	local worldColors = makeSection(colL, "Label colors")
+	HanamiColorRow(worldColors, "Nodes", "w_color_nodes")
+	HanamiColorRow(worldColors, "Pickups", "w_color_pickups")
+	HanamiColorRow(worldColors, "Loot", "w_color_loot")
+	HanamiColorRow(worldColors, "Mobs", "w_color_mobs")
+	HanamiColorRow(worldColors, "World items", "w_color_items")
+	HanamiColorRow(worldColors, "Vehicles", "w_color_vehicles")
+	HanamiColorRow(worldColors, "Events", "w_color_events")
 
 	local WORLD_UI = {
 		{ name = "Nodes", col = colL, cats = {
@@ -6223,6 +6345,7 @@ do
 	makeToggle(s3, "Staff detector", "staff_detector")
 	makeSlider(s3, "Target range", "target_range", 500, 8000, 250, "m")
 	makeSlider(s3, "Panel opacity", "panel_opacity", 30, 100, 1, "%")
+	makeDropdown(s3, "Overlay animation", "hud_overlay_anim", { "Slide & fade", "Slide", "Fade", "Instant" })
 	makeLabel(s3, "Live overlays from the embedded HUD module — they pin to the screen edges and theme with the menu.")
 
 	local s5 = makeSection(colR, "Item Finder")
@@ -6603,7 +6726,7 @@ do
 		if ok then
 			local maxY = 0
 			pcall(function() maxY = pickerList.AbsoluteCanvasSize.Y - pickerList.AbsoluteSize.Y end)
-			local nextY = math.clamp((tonumber(y) or 0) - delta, 0, math.max(0, maxY))
+			local nextY = clamp((tonumber(y) or 0) - delta, 0, math.max(0, maxY))
 			local ok2 = pcall(function() pickerList.CanvasPosition = Vector2.new(0, nextY) end)
 			if not ok2 then
 				pickerList.CanvasPosition = Vector2.new(0, math.max(0, (tonumber(y) or 0) - delta))
@@ -8219,6 +8342,8 @@ HanamiColorWheel = (function()
 	local open = false
 	local flagName = nil
 	local origHex = "#76C678"
+	local origFlagValue = nil -- exact flag value at open time (Cancel puts this back — incl. "" for ESP auto colors)
+	local openStamp = 0 -- close grace after opening (kills instant close-on-open on quirky input stacks)
 	local H, S, V = 0.35, 0.45, 0.78
 	local dragging = nil -- "sv" | "hue"
 	local paint, applyLive -- forward declarations (assigned below)
@@ -8251,6 +8376,20 @@ HanamiColorWheel = (function()
 		Size = UDim2.new(1, -2, 1, -2),
 		BackgroundColor3 = BODY,
 		BorderSizePixel = 0,
+		ZIndex = 96,
+	})
+	-- structural fix for "the wheel closes when you click it": anything pressed
+	-- inside the panel is swallowed here and never reaches the dim backdrop
+	-- (everything interactive in the panel sits at ZIndex >= 97, above this)
+	new("TextButton", {
+		Name = "PanelSwallow",
+		Parent = panel,
+		Position = UDim2.fromOffset(1, 1),
+		Size = UDim2.new(1, -2, 1, -2),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
 		ZIndex = 96,
 	})
 	local title = new("TextLabel", {
@@ -8537,25 +8676,30 @@ HanamiColorWheel = (function()
 	end))
 
 	dim.InputBegan:Connect(function(input)
-		-- the dim sits behind everything so it also sees pad/hue presses —
-		-- ignore clicks that land on the panel or during an active drag
+		-- only a deliberate left-click/touch on the empty backdrop closes the
+		-- wheel. In-panel presses are swallowed by PanelSwallow and never get
+		-- here; the grace window stops the same tap that opened the wheel from
+		-- instantly closing it on quirky input stacks
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
 		if dragging then
 			return
 		end
-		local inside = false
-		pcall(function()
-			local p = panel.AbsolutePosition
-			local s = panel.AbsoluteSize
-			local pos = (input and input.Position) or UserInputService:GetMouseLocation()
-			inside = pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y
-		end)
-		if not inside then
+		if os.clock() - openStamp < 0.25 then
+			return
+		end
+		closeWheel()
+	end)
+	trackConnection(UserInputService.InputBegan:Connect(function(input)
+		if input.KeyCode == Enum.KeyCode.Escape and open then
 			closeWheel()
 		end
-	end)
+	end))
 	cancelBtn.MouseButton1Click:Connect(function()
 		if flagName then
-			setFlag(flagName, origHex, true)
+			setFlag(flagName, origFlagValue == nil and "" or origFlagValue, true)
 		end
 		closeWheel()
 	end)
@@ -8569,12 +8713,14 @@ HanamiColorWheel = (function()
 	local function openWheel(opts)
 		opts = opts or {}
 		flagName = opts.flag
+		origFlagValue = flagName and Flags[flagName] or nil
 		local startColor = HanamiColor.parse(flagName and Flags[flagName] or nil, opts.fallback or Color3.fromRGB(118, 198, 120))
 		origHex = HanamiColor.toHex(startColor)
 		oldSwatch.BackgroundColor3 = startColor
 		H, S, V = HanamiColor.toHSV(startColor)
 		title.Text = string.upper(tostring(opts.title or "COLOR"))
 		open = true
+		openStamp = os.clock()
 		dim.Visible = true
 		panel.Visible = true
 		paint()
@@ -8979,6 +9125,19 @@ end)
 		["World Items"] = Color3.fromRGB(120, 200, 255), Vehicles = Color3.fromRGB(200, 160, 255),
 		Events = Color3.fromRGB(255, 220, 100),
 	}
+	-- per-section color overrides (wheel-picked), keyed by flag
+	local WORLD_SEC_FLAG = {
+		Nodes = "w_color_nodes", Pickups = "w_color_pickups", Loot = "w_color_loot",
+		Mobs = "w_color_mobs", ["World Items"] = "w_color_items",
+		Vehicles = "w_color_vehicles", Events = "w_color_events",
+	}
+	local function worldSecColor(sec)
+		local fallback = WORLD_SEC_COLOR[sec] or Color3.fromRGB(255, 255, 255)
+		local flag = WORLD_SEC_FLAG[sec]
+		if not flag then return fallback end
+		local ok, c = pcall(function() return HanamiColor.parse(Flags[flag], fallback) end)
+		return (ok and c) or fallback
+	end
 
 	local MAX_SLOTS = 60
 	local pool = {}
@@ -9081,7 +9240,7 @@ end)
 					for _, cat in ipairs(WORLD_CATS) do
 						if Flags[cat.flag] then
 							local dd = tonumber(Flags[cat.dist]) or cat.dd
-							local col = WORLD_SEC_COLOR[cat.sec] or Color3.fromRGB(255, 255, 255)
+							local col = worldSecColor(cat.sec)
 							local isStatic = cat.static ~= false
 							for _, cn in ipairs(cat.cont) do
 								if isStatic then
@@ -9437,6 +9596,18 @@ end)()
 		return best
 	end
 
+	-- mouse position in espLayer/viewport space: WorldToViewportPoint (which
+	-- every aligned ESP overlay uses) excludes the Roblox top-bar inset, while
+	-- UserInputService:GetMouseLocation includes it — subtract it or the
+	-- snapline/FOV anchor floats one bar-height below the cursor
+	local function guiMousePos()
+		local m = UserInputService:GetMouseLocation()
+		local ok2, inset = pcall(function() return game:GetService("GuiService"):GetGuiInset() end)
+		local ix = (ok2 and typeof(inset) == "Vector2") and inset.X or 0
+		local iy = (ok2 and typeof(inset) == "Vector2") and inset.Y or 0
+		return m.X - ix, m.Y - iy
+	end
+
 	-- overlay drawings: FOV ring, snapline, target crosshair (frame-pooled)
 	local fovRing = new("Frame", {
 		Parent = espLayer, BackgroundTransparency = 1,
@@ -9620,10 +9791,10 @@ end)()
 			end
 			pcall(refreshRemotes)
 			pcall(refreshBowRemotes)
-			local m = UserInputService:GetMouseLocation()
+			local mX, mY = guiMousePos()
 			local fov = tonumber(Flags.sa_fov) or 90
 			fovRing.Size = UDim2.fromOffset(fov * 2, fov * 2)
-			fovRing.Position = UDim2.fromOffset(m.X, m.Y)
+			fovRing.Position = UDim2.fromOffset(mX, mY)
 			fovRing.Visible = Flags.sa_show_fov and true or false
 			saFrame = saFrame + 1
 			if saFrame % 2 == 1 then
@@ -9639,7 +9810,7 @@ end)()
 				if okSp and onScreen and sp.Z > 0 then
 					local covered = not rayClear(cam.CFrame.Position, tgt.part.Position, tgt.model)
 					local col = covered and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(60, 255, 60)
-					if wantSnap then placeSnap(m.X, m.Y, sp.X, sp.Y, col) else snapLineF.Visible = false end
+					if wantSnap then placeSnap(mX, mY, sp.X, sp.Y, col) else snapLineF.Visible = false end
 					if wantCross then setCross(sp.X, sp.Y, col) else crossV.Visible = false; crossH.Visible = false end
 				else
 					snapLineF.Visible = false; crossV.Visible = false; crossH.Visible = false
@@ -10072,8 +10243,22 @@ end)()
 
 	pcall(refind)
 	local lastFind = os.clock()
+	local lastTool = nil -- last equipped tool; re-equipping builds fresh weapon
+	                   -- tables, so the cache must drop immediately or the
+	                   -- zeroed stats "slip" and recoil comes back
 
 	trackConnection(RunService.Heartbeat:Connect(function()
+		-- instant re-equip detection: when the held tool changes, drop the
+		-- table cache and re-scan now — mods apply on this same frame instead
+		-- of "slipping" back to recoil the moment a gun is re-drawn
+		local charNow = LocalPlayer.Character
+		local toolNow = charNow and charNow:FindFirstChildOfClass("Tool")
+		if toolNow ~= lastTool then
+			lastTool = toolNow
+			lastFind = 0
+			pcall(refind)
+		end
+
 		local noRec   = Flags.wm_norecoil
 		local noSpr   = Flags.wm_nospread
 		local noSway  = Flags.wm_nosway
@@ -10223,6 +10408,147 @@ end)()
 		end
 		for k in pairs(rangeOrig) do rangeOrig[k] = nil end
 	end })
+end)()
+
+-- ============================ CLIENT LIGHTING (Fullbright / No fog) ============================
+-- Actually applied, client-side only. No per-frame work (no FPS drop): a 2 s
+-- drift check re-asserts the forced values only when something — usually the
+-- game — changes them behind our back. Restoring on toggle-off puts every
+-- touched property back to its original value.
+;(function()
+	local Lighting = nil
+	pcall(function() Lighting = game:GetService("Lighting") end)
+	local Applying = false
+	local fbStash, fogStash, atmoStash = nil, nil, nil
+
+	local function applyFullbright(on)
+		if not Lighting then return end
+		if on then
+			if not fbStash then
+				local s = {}
+				pcall(function()
+					s.Brightness = Lighting.Brightness
+					s.Ambient = Lighting.Ambient
+					s.OutdoorAmbient = Lighting.OutdoorAmbient
+					s.ClockTime = Lighting.ClockTime
+					s.GlobalShadows = Lighting.GlobalShadows
+					s.ShadowSoftness = Lighting.ShadowSoftness
+					pcall(function() s.EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale end)
+					pcall(function() s.EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale end)
+				end)
+				fbStash = s
+			end
+			Applying = true
+			pcall(function()
+				Lighting.Brightness = 3
+				Lighting.Ambient = Color3.fromRGB(205, 205, 205)
+				Lighting.OutdoorAmbient = Color3.fromRGB(205, 205, 205)
+				Lighting.ClockTime = 13.5
+				Lighting.GlobalShadows = false
+				pcall(function() Lighting.ShadowSoftness = 1 end)
+				pcall(function() Lighting.EnvironmentDiffuseScale = 1 end)
+				pcall(function() Lighting.EnvironmentSpecularScale = 1 end)
+			end)
+			Applying = false
+		elseif fbStash then
+			local s = fbStash
+			fbStash = nil
+			Applying = true
+			pcall(function()
+				Lighting.Brightness = s.Brightness
+				Lighting.Ambient = s.Ambient
+				Lighting.OutdoorAmbient = s.OutdoorAmbient
+				Lighting.ClockTime = s.ClockTime
+				Lighting.GlobalShadows = s.GlobalShadows
+				if s.ShadowSoftness ~= nil then pcall(function() Lighting.ShadowSoftness = s.ShadowSoftness end) end
+				if s.EnvironmentDiffuseScale ~= nil then pcall(function() Lighting.EnvironmentDiffuseScale = s.EnvironmentDiffuseScale end) end
+				if s.EnvironmentSpecularScale ~= nil then pcall(function() Lighting.EnvironmentSpecularScale = s.EnvironmentSpecularScale end) end
+			end)
+			Applying = false
+		end
+	end
+
+	local function applyNoFog(on)
+		if not Lighting then return end
+		if on then
+			if not fogStash then
+				local s = {}
+				pcall(function()
+					s.FogStart = Lighting.FogStart
+					s.FogEnd = Lighting.FogEnd
+				end)
+				fogStash = s
+			end
+			Applying = true
+			pcall(function()
+				Lighting.FogStart = 0
+				Lighting.FogEnd = 100000
+			end)
+			Applying = false
+			-- atmosphere-based games ignore Fog* entirely; flatten any atmosphere
+			if not atmoStash then atmoStash = {} end
+			pcall(function()
+				for _, child in ipairs(Lighting:GetChildren()) do
+					if child:IsA("Atmosphere") then
+						if atmoStash[child] == nil then
+							local okA, a = pcall(function()
+								return { Density = child.Density, Haze = child.Haze, Glare = child.Glare, Offset = child.Offset }
+							end)
+							if okA then atmoStash[child] = a end
+						end
+						pcall(function()
+							child.Density = 0
+							child.Haze = 0
+							child.Glare = 0
+						end)
+					end
+				end
+			end)
+		else
+			if fogStash then
+				local s = fogStash
+				fogStash = nil
+				Applying = true
+				pcall(function()
+					Lighting.FogStart = s.FogStart
+					Lighting.FogEnd = s.FogEnd
+				end)
+				Applying = false
+			end
+			if atmoStash then
+				local stash = atmoStash
+				atmoStash = nil
+				for inst, props in pairs(stash) do
+					pcall(function()
+						if inst.Parent then
+							inst.Density = props.Density
+							inst.Haze = props.Haze
+							inst.Glare = props.Glare
+							if props.Offset ~= nil then pcall(function() inst.Offset = props.Offset end) end
+						end
+					end)
+				end
+			end
+		end
+	end
+
+	local function applyLightingAll()
+		if not Lighting then return end
+		applyFullbright(Flags.fv_fullbright == true)
+		applyNoFog(Flags.fv_nofog == true)
+	end
+	syncs[#syncs + 1] = applyLightingAll
+	applyLightingAll()
+	-- drift check at 0.5 Hz — the game relights the map on time-of-day cycles,
+	-- so re-assert the forced values (cheap; writes only when drifted)
+	local lastCheck = 0
+	trackConnection(RunService.Heartbeat:Connect(function()
+		if Applying then return end
+		local now = os.clock()
+		if now - lastCheck < 2 then return end
+		lastCheck = now
+		pcall(applyLightingAll)
+	end))
 end)()
 
 -- ============================ COMBAT TOOLS ============================
@@ -10392,7 +10718,7 @@ end)()
 		if not root then return end
 		local swingTime = tonumber(tool:GetAttribute("SwingTime")) or 0.9
 		local cadence = math.max(swingTime, 0.85)
-		local interval = math.clamp(cadence / math.max((tonumber(Flags.ka_speed) or 10) / 10, 0.1), 0.2, math.huge)
+		local interval = clamp(cadence / math.max((tonumber(Flags.ka_speed) or 10) / 10, 0.1), 0.2, math.huge)
 		local reach = tonumber(tool:GetAttribute("Reach")) or 9
 		local maxRange = math.min(tonumber(Flags.ka_range) or 8, reach + 2.5)
 		local now = os.clock()
@@ -10569,7 +10895,7 @@ end)()
 		-- the client attribute does NOT replicate; the server grades claims
 		-- against the ORIGINAL SwingTime, so cadence uses the snapshot
 		local cadenceBase = afOrigSwing[tool] or math.max(swingTime, 0.85)
-		local interval = math.clamp(cadenceBase / math.max((tonumber(Flags.af_speed) or 10) / 10, 0.1), 0.2, math.huge)
+		local interval = clamp(cadenceBase / math.max((tonumber(Flags.af_speed) or 10) / 10, 0.1), 0.2, math.huge)
 		if now - afLastAt < interval then return end
 		if swingNodeClaim(target) then
 			afLastAt = now
@@ -11136,11 +11462,22 @@ end)()
 		for k in pairs(ltmStash) do ltmStash[k] = nil end
 	end
 
+	-- whole-token matching: "hand" must match the hand part but NOT "Handguard"
+	local HAND_TOKENS = {
+		upperarm = true, lowerarm = true, hand = true, hands = true, glove = true,
+		gloves = true, sleeve = true, sleeves = true, wrist = true, wrists = true,
+		finger = true, fingers = true, thumb = true, thumbs = true,
+	}
 	local function isHandPart(part)
 		local n = string.lower(tostring(part.Name))
 		if string.find(n, "handle", 1, true) then return false end
-		for _, t in ipairs({ "upperarm", "lowerarm", "hand", "glove", "sleeve", "wrist", "finger", "thumb" }) do
-			if string.find(n, t, 1, true) then return true end
+		for token in string.gmatch(n, "%a+") do
+			if HAND_TOKENS[token] then return true end
+			-- tolerate the l/r suffix (HandL/HandR -> hand)
+			if #token > 2 then
+				local trimmed = token:gsub("[lr]$", "")
+				if HAND_TOKENS[trimmed] then return true end
+			end
 		end
 		return false
 	end
@@ -11272,38 +11609,160 @@ end)()
 		return Vector3.new(0, 0, 0)
 	end
 
+	-- shared settings pulled once per spawn
+	local lastTracerAt = 0
+	local function tracerSettings()
+		local color = HanamiColor.parse(Flags.tracer_color, Color3.fromRGB(0, 255, 255))
+		local w = tonumber(Flags.tracer_width) or 0.07
+		local life = clamp(tonumber(Flags.tracer_lifetime) or 0.35, 0.05, 2)
+		local style = tostring(Flags.tracer_style or "Beam")
+		return color, w, life, style
+	end
+	local function neonBolt(folder, startPos, endPos, color, w, life)
+		-- the base beam: a neon bolt that shrinks away and fades
+		local dist = (endPos - startPos).Magnitude
+		local tracer = Instance.new("Part")
+		tracer.Name = "Tracer"
+		tracer.Anchored = true
+		tracer.CanCollide = false
+		tracer.CanQuery = false
+		tracer.CanTouch = false
+		tracer.CastShadow = false
+		tracer.Material = Enum.Material.Neon
+		tracer.Color = color
+		tracer.Size = Vector3.new(w, w, dist)
+		tracer.CFrame = CFrame.lookAt((startPos + endPos) / 2, endPos)
+		tracer.Parent = folder
+		local tweenOk = pcall(function()
+			local tween = game:GetService("TweenService"):Create(tracer,
+				TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{ Transparency = 1, Size = Vector3.new(0.005, 0.005, dist) })
+			tween:Play()
+			if tween.Completed and tween.Completed.Connect then
+				tween.Completed:Connect(function() pcall(function() tracer:Destroy() end) end)
+			end
+		end)
+		if not tweenOk then
+			task.delay(life, function() pcall(function() tracer:Destroy() end) end)
+		end
+	end
+	local function spawnTrail(folder, startPos, endPos, color, w, life)
+		-- a bolt that flies muzzle -> impact at ~2000 studs/s with a real
+		-- Trail ribbon behind it; ribbon lingers for `life` after arrival
+		local dist = (endPos - startPos).Magnitude
+		local bolt = Instance.new("Part")
+		bolt.Name = "TracerBolt"
+		bolt.Anchored = true
+		bolt.CanCollide = false
+		bolt.CanQuery = false
+		bolt.CanTouch = false
+		bolt.CastShadow = false
+		bolt.Material = Enum.Material.Neon
+		bolt.Color = color
+		bolt.Size = Vector3.new(w * 1.6, w * 1.6, math.max(1.2, w * 8))
+		bolt.CFrame = CFrame.lookAt(startPos, endPos)
+		bolt.Parent = folder
+		local a0, a1, trail
+		pcall(function()
+			a0 = Instance.new("Attachment"); a0.Name = "BoltA"; a0.Position = Vector3.new(0, 0, bolt.Size.Z * 0.5); a0.Parent = bolt
+			a1 = Instance.new("Attachment"); a1.Name = "BoltB"; a1.Position = Vector3.new(0, 0, -bolt.Size.Z * 0.5); a1.Parent = bolt
+			trail = Instance.new("Trail")
+			trail.Name = "BoltTrail"
+			trail.Attachment0 = a0
+			trail.Attachment1 = a1
+			trail.Lifetime = life
+			trail.MinLength = 0.05
+			trail.LightEmission = 1
+			trail.FaceCamera = true
+			trail.WidthScale = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(1, 0.1),
+			})
+			trail.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0),
+				NumberSequenceKeypoint.new(1, 1),
+			})
+			trail.Color = ColorSequence.new(color)
+			trail.Parent = bolt
+		end)
+		local flight = clamp(dist / 2000, 0.03, 0.6)
+		local goal = CFrame.lookAt(endPos, endPos + (endPos - startPos).Unit)
+		local tweenOk = pcall(function()
+			local tween = game:GetService("TweenService"):Create(bolt,
+				TweenInfo.new(flight, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+				{ CFrame = goal })
+			tween:Play()
+		end)
+		if not tweenOk then
+			pcall(function() bolt.CFrame = goal end)
+		end
+		task.delay(flight + life + 0.05, function() pcall(function() bolt:Destroy() end) end)
+	end
+	local function spawnDualRail(folder, startPos, endPos, color, w, life)
+		-- twin bolts offset perpendicular to the path (a sci-fi railgun look)
+		local dir = (endPos - startPos).Unit
+		local right = dir:Cross(Vector3.new(0, 1, 0))
+		if right.Magnitude < 0.05 then right = dir:Cross(Vector3.new(1, 0, 0)) end
+		right = right.Unit * (w * 2.4)
+		pcall(function() neonBolt(folder, startPos + right, endPos + right, color, w, life) end)
+		pcall(function() neonBolt(folder, startPos - right, endPos - right, color, w, life) end)
+	end
+	local function spawnSparks(folder, startPos, endPos, color, w, life)
+		-- the bolt plus a burst of debris flung off the line, dropping with gravity
+		neonBolt(folder, startPos, endPos, color, w, life)
+		local dir = (endPos - startPos).Unit
+		local perpA = dir:Cross(Vector3.new(0, 1, 0))
+		if perpA.Magnitude < 0.05 then perpA = dir:Cross(Vector3.new(1, 0, 0)) end
+		perpA = perpA.Unit
+		local perpB = dir:Cross(perpA).Unit
+		for i = 1, 6 do
+			pcall(function()
+				local shard = Instance.new("Part")
+				shard.Name = "TracerSpark"
+				shard.Anchored = true
+				shard.CanCollide = false
+				shard.CanQuery = false
+				shard.CanTouch = false
+				shard.CastShadow = false
+				shard.Material = Enum.Material.Neon
+				shard.Color = (i % 3 == 0) and Color3.fromRGB(255, 255, 255) or color
+				shard.Size = Vector3.new(w * 0.9, w * 0.9, w * 0.9)
+				local along = clamp(0.15 + math.random() * 0.7, 0, 1)
+				local base = startPos + (endPos - startPos) * along
+				shard.CFrame = CFrame.new(base)
+				shard.Parent = folder
+				local angle = math.random() * math.pi * 2
+				local throw = perpA * math.cos(angle) * (1.5 + math.random() * 2.5)
+					+ perpB * math.sin(angle) * (1.5 + math.random() * 2.5)
+				local goal = base + throw + Vector3.new(0, -4.5, 0)
+				local tween = game:GetService("TweenService"):Create(shard,
+					TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+					{ CFrame = CFrame.new(goal), Transparency = 1 })
+				tween:Play()
+				if tween.Completed and tween.Completed.Connect then
+					tween.Completed:Connect(function() pcall(function() shard:Destroy() end) end)
+				end
+				task.delay(life + 0.1, function() pcall(function() shard:Destroy() end) end)
+			end)
+		end
+	end
 	local function spawnTracer(startPos, endPos)
 		if not Flags.tracer_enabled then return end
 		local folder = tracerFolder()
 		if not folder then return end
 		local dist = (endPos - startPos).Magnitude
 		if dist < 0.5 then return end
+		lastTracerAt = os.clock()
+		local color, w, life, style = tracerSettings()
 		pcall(function()
-			local tracer = Instance.new("Part")
-			tracer.Name = "Tracer"
-			tracer.Anchored = true
-			tracer.CanCollide = false
-			tracer.CanQuery = false
-			tracer.CanTouch = false
-			tracer.CastShadow = false
-			tracer.Material = Enum.Material.Neon
-			tracer.Color = HanamiColor.parse(Flags.tracer_color, Color3.fromRGB(0, 255, 255))
-			local w = tonumber(Flags.tracer_width) or 0.07
-			tracer.Size = Vector3.new(w, w, dist)
-			tracer.CFrame = CFrame.lookAt((startPos + endPos) / 2, endPos)
-			tracer.Parent = folder
-			local life = tonumber(Flags.tracer_lifetime) or 0.35
-			local tweenOk = pcall(function()
-				local tween = game:GetService("TweenService"):Create(tracer,
-					TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-					{ Transparency = 1, Size = Vector3.new(0.005, 0.005, dist) })
-				tween:Play()
-				if tween.Completed and tween.Completed.Connect then
-					tween.Completed:Connect(function() pcall(function() tracer:Destroy() end) end)
-				end
-			end)
-			if not tweenOk then
-				task.delay(life, function() pcall(function() tracer:Destroy() end) end)
+			if style == "Trail" then
+				spawnTrail(folder, startPos, endPos, color, w, life)
+			elseif style == "Dual Rail" then
+				spawnDualRail(folder, startPos, endPos, color, w, life)
+			elseif style == "Sparks" then
+				spawnSparks(folder, startPos, endPos, color, w, life)
+			else -- "Beam" (default)
+				neonBolt(folder, startPos, endPos, color, w, life)
 			end
 		end)
 	end
@@ -11357,9 +11816,39 @@ end)()
 		tracerCheckAt = now
 		pcall(tracerHook)
 	end))
+	trackConnection(UserInputService.InputBegan:Connect(function(input)
+		-- fallback path: no working Fire hook -> draw from the camera ray on click
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+		if tracerHooked then return end
+		if not Flags.tracer_enabled then return end
+		local menuOpen = false
+		pcall(function() menuOpen = outline and outline.Visible == true end)
+		if menuOpen then return end
+		if os.clock() - lastTracerAt < 0.09 then return end
+		local char = lp.Character
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		if not tool then return end
+		pcall(function()
+			local cam = workspace and workspace.CurrentCamera
+			if not cam then return end
+			local folder = tracerFolder()
+			local rayParams = RaycastParams.new()
+			rayParams.FilterType = Enum.RaycastFilterType.Exclude
+			rayParams.FilterDescendantsInstances = { lp.Character, cam, folder }
+			local origin = cam.CFrame.Position
+			local dir = cam.CFrame.LookVector
+			local ray = workspace:Raycast(origin, dir * 1500, rayParams)
+			local endPos = (ray and ray.Position) or (origin + dir * 600)
+			spawnTracer(getMuzzlePosition(), endPos)
+		end)
+	end))
 
 	-- test path (works without firing): ray from the camera toward the crosshair
 	local function fireTestTracer()
+		if not Flags.tracer_enabled then
+			pcall(function() Hanami.Notify("Tracers", "Enable Bullet Tracers first.", 2.5) end)
+			return
+		end
 		local cam = workspace and workspace.CurrentCamera
 		if not cam then return end
 		local startPos = getMuzzlePosition()
