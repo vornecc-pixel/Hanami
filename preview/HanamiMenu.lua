@@ -1642,8 +1642,12 @@ end
 
 -- blueprint configs are named BP_X with DisplayName "X Blueprint"; the atlas keys the
 -- real item ("T:Wooden Door"), so strip the prefix/suffix before giving up.
+local iconCache = {}
 local function iconFor(raw, display)
 	if not raw or raw == "" then return nil end
+	local ck = tostring(raw) .. "\0" .. tostring(display or "")
+	local cached = iconCache[ck]
+	if cached ~= nil then return cached[1], cached[2] end
 	local bare  = (string.gsub(raw, "^BP_", ""))
 	local clean = (string.gsub(bare, "_%u%u%u%u%u%u$", ""))
 	local cands = { raw, bare, clean }
@@ -1661,10 +1665,15 @@ local function iconFor(raw, display)
 			end
 			if e then
 				local sheet = SHEETS[e.s]
-				if sheet then return sheet, Vector2.new(e.x, e.y) end
+				if sheet then
+					local off = Vector2.new(e.x, e.y)
+					iconCache[ck] = { sheet, off }
+					return sheet, off
+				end
 			end
 		end
 	end
+	iconCache[ck] = {}
 	return nil
 end
 
@@ -1747,8 +1756,8 @@ end
 local function setIcon(label, sheet, offset)
 	if sheet then
 		if label.Image ~= sheet then label.Image = sheet end
-		label.ImageRectOffset = offset
-		label.ImageRectSize = Vector2.new(256, 256)
+		if label.ImageRectOffset ~= offset then label.ImageRectOffset = offset end
+		if label.ImageRectSize.X ~= 256 then label.ImageRectSize = Vector2.new(256, 256) end
 		label.Visible = true
 		return true
 	end
@@ -1798,6 +1807,7 @@ end
 -- ─── state ───────────────────────────────────────────────────────────────
 local char, hum
 local lastHp = 100
+local lastVigA = nil
 local flash = 0
 local shown = false
 local invShown = false
@@ -3471,10 +3481,18 @@ local function screenTarget()
 	if not best then return nil end
 	return best, best:FindFirstChildOfClass("Humanoid"), bestPos
 end
+-- acquisition cached for 50 ms: the workspace raycast (and the per-player
+-- projection fallback) was running every rendered frame for the target card
+local crosshairCache, crosshairAt = nil, 0
 local function crosshairTarget()
+	local now = os.clock()
+	if crosshairCache ~= nil and now - crosshairAt < 0.05 then
+		return crosshairCache.m, crosshairCache.h, crosshairCache.pos
+	end
 	local m, h, pos = rayTarget()
-	if m then return m, h, pos end
-	return screenTarget()
+	if not m then m, h, pos = screenTarget() end
+	crosshairCache, crosshairAt = { m = m, h = h, pos = pos }, now
+	return m, h, pos
 end
 local function targetName(model)
 	local plr = Players:GetPlayerFromCharacter(model)
@@ -3786,7 +3804,10 @@ if RunServiceE and RunServiceE.RenderStepped then
 			flash = math.max(0, flash - dt * 2.5)
 			local low = clamp((0.3 - frac) / 0.3, 0, 1)
 			local a = clamp(low * 0.6 + flash * 0.5, 0, 0.9)
-			for _, f in ipairs(vig) do f.BackgroundTransparency = 1 - a end
+			if math.abs(a - (lastVigA or -1)) > 0.01 then
+				lastVigA = a
+				for _, f in ipairs(vig) do f.BackgroundTransparency = 1 - a end
+			end
 		end
 
 		-- own weapon
@@ -11723,20 +11744,28 @@ end)()
 					if isHandPart(desc) then
 						stashOriginal(desc)
 						if Flags.vm_hand_chams then
-							desc.Material = MATERIALS[tostring(Flags.vm_hand_material)] or Enum.Material.ForceField
-							desc.Color = HanamiColor.parse(Flags.vm_hand_color, Color3.fromRGB(0, 240, 255))
-							desc.Transparency = 0.2
-							desc.Reflectance = 0.5
+							local m = MATERIALS[tostring(Flags.vm_hand_material)] or Enum.Material.ForceField
+							local col = HanamiColor.parse(Flags.vm_hand_color, Color3.fromRGB(0, 240, 255))
+							if desc.Material ~= m or desc.Color ~= col or desc.Transparency ~= 0.2 or desc.Reflectance ~= 0.5 then
+								desc.Material = m
+								desc.Color = col
+								desc.Transparency = 0.2
+								desc.Reflectance = 0.5
+							end
 						else
 							restorePart(desc)
 						end
 					else
 						stashOriginal(desc)
 						if Flags.vm_gun_chams then
-							desc.Material = MATERIALS[tostring(Flags.vm_gun_material)] or Enum.Material.Neon
-							desc.Color = HanamiColor.parse(Flags.vm_gun_color, Color3.fromRGB(255, 0, 128))
-							desc.Transparency = 0
-							desc.Reflectance = 0.8
+							local m = MATERIALS[tostring(Flags.vm_gun_material)] or Enum.Material.Neon
+							local col = HanamiColor.parse(Flags.vm_gun_color, Color3.fromRGB(255, 0, 128))
+							if desc.Material ~= m or desc.Color ~= col or desc.Transparency ~= 0 or desc.Reflectance ~= 0.8 then
+								desc.Material = m
+								desc.Color = col
+								desc.Transparency = 0
+								desc.Reflectance = 0.8
+							end
 						else
 							restorePart(desc)
 						end
@@ -11765,7 +11794,7 @@ end)()
 				if desc:IsA("BasePart") then
 					if hasViewmodel then
 						if ltmStash[desc] == nil then ltmStash[desc] = desc.LocalTransparencyModifier end
-						pcall(function() desc.LocalTransparencyModifier = 1 end)
+						if desc.LocalTransparencyModifier ~= 1 then pcall(function() desc.LocalTransparencyModifier = 1 end) end
 					else
 						if ltmStash[desc] ~= nil then
 							pcall(function() desc.LocalTransparencyModifier = ltmStash[desc] end)
@@ -11773,10 +11802,14 @@ end)()
 						end
 						stashOriginal(desc)
 						if Flags.vm_gun_chams then
-							desc.Material = MATERIALS[tostring(Flags.vm_gun_material)] or Enum.Material.Neon
-							desc.Color = HanamiColor.parse(Flags.vm_gun_color, Color3.fromRGB(255, 0, 128))
-							desc.Transparency = 0
-							desc.Reflectance = 0.8
+							local m = MATERIALS[tostring(Flags.vm_gun_material)] or Enum.Material.Neon
+							local col = HanamiColor.parse(Flags.vm_gun_color, Color3.fromRGB(255, 0, 128))
+							if desc.Material ~= m or desc.Color ~= col or desc.Transparency ~= 0 or desc.Reflectance ~= 0.8 then
+								desc.Material = m
+								desc.Color = col
+								desc.Transparency = 0
+								desc.Reflectance = 0.8
+							end
 						else
 							restorePart(desc)
 						end
@@ -11786,7 +11819,13 @@ end)()
 		end
 	end
 
+	-- 10 Hz is plenty: viewmodels/tools change rarely. cam:GetChildren +
+	-- tool:GetDescendants every single frame was the main FPS sink
+	local refreshAt = 0
 	trackConnection(RunService.RenderStepped:Connect(function()
+		local now = os.clock()
+		if now - refreshAt < 0.1 then return end
+		refreshAt = now
 		pcall(refreshAll)
 	end))
 
