@@ -4159,6 +4159,174 @@ do
 	syncs[#syncs + 1] = applyHitMarkerSize
 end
 
+-- ============ shared UI infra: search index + tooltips + jump helpers ============
+-- one file-scope table to stay under the 200-local limit
+HanamiUI = (function()
+local UI = {}
+UI.BUILD_TAB = "Combat"  -- set by each page block before building
+UI.BUILD_SECTION = ""    -- set by makeSection on entry
+UI.menuIndex = {}        -- { tab, section, label, flag, row } for the Ctrl+K palette
+UI.TIPS = {
+	wm_norecoil = "State flag: want no-recoil. The recoil itself is yours to adjust — hook Hanami.OnFlag('wm_norecoil', fn).",
+	wm_nospread = "State flag: want no-spread (perfect accuracy). Spread logic is yours via Hanami.OnFlag('wm_nospread', fn).",
+	sa_enabled = "Aimbot master switch (state only). Attach your own aim logic with Hanami.OnFlag('sa_enabled', fn).",
+	sa_fov = "Aimbot field-of-view cone in degrees. Wider = snappier, narrower = more deliberate.",
+	sa_smooth = "Aim smoothing percent. Higher values pull the view slower and softer.",
+	weapon = "Active weapon profile label. Companion scripts read this to tune their own behavior per weapon.",
+	esp_boxes = "Draw a box around every player in range.",
+	esp_box_type = "Corner = brackets. Full = complete outline. Filled = solid tinted box.",
+	esp_healthbar = "Thin health strip beside the box, green to red as they drop.",
+	esp_names = "Show the player's username above the box.",
+	esp_distance = "Distance in meters below the box.",
+	esp_tracers = "Line from bottom-centre of the screen to each player.",
+	esp_chams = "Highlight fill so players glow through cover.",
+	esp_chams_occluded = "Render chams differently when the player is behind something.",
+	esp_skeleton = "Bone line skeleton over each player.",
+	esp_view_angle = "Short line showing the direction each player is looking.",
+	esp_offscreen_arrows = "Edge-of-screen arrows pointing toward off-screen players.",
+	esp_visible_color = "ESP color while the player is visible. Click the swatch for the color wheel.",
+	esp_occluded_color = "ESP color while the player is behind cover. Click the swatch for the color wheel.",
+	esp_range = "Maximum ESP distance in meters.",
+	arrow_size = "Off-screen arrow size in pixels.",
+	arrow_text_size = "Off-screen arrow distance label size in pixels.",
+	fv_fullbright = "State flag: want maximum lighting (no shadows/darkness). Apply from your code via Hanami.OnFlag.",
+	fv_nofog = "State flag: want fog disabled. Apply from your code via Hanami.OnFlag.",
+	fv_timecycle = "Lighting time-of-day profile label. Applied by your own code.",
+	speed_enabled = "State flag: want a movement speed boost. Applied by your own code via Hanami.OnFlag.",
+	speed_studs = "Extra walk speed. Hard-capped at 1-10 studs on top of your normal speed.",
+	spider = "State flag: want wall-climbing. Applied by your own code via Hanami.OnFlag.",
+	freecam = "State flag: want a detached camera. Applied by your own code via Hanami.OnFlag.",
+	target_info_viewer = "Floating panel tracking your pinned or crosshair target: name, health, distance.",
+	inventory_viewer = "Floating panel mirroring the tracked player's hotbar and backpack.",
+	staff_detector = "Poll likely staff (attributes, team, group role) and tag them in the panel and header.",
+	item_finder = "Search the item database, highlight holders in ESP, and pin a target for the viewers.",
+	target_range = "Maximum distance for crosshair target search, in meters.",
+	panel_opacity = "Opacity of the floating HUD panels. 100 = fully opaque.",
+	hide_game_belt = "Hide the game's built-in belt/backpack bar.",
+	hide_game_hud = "Hide the game's built-in HUD chrome.",
+	hide_top_bar = "Hide the Roblox top bar where possible.",
+	hotbar_mirror = "Show our mirrored 7-slot hotbar (press-through to the slot).",
+	hotbar_scale = "Size multiplier for the mirrored hotbar.",
+	hotbar_lift = "Pixels the mirrored hotbar rides above the bottom edge.",
+	game_ui_scale = "Scales the game's inventory layout UIScale.",
+	notifications = "Master toggle for the toast notifications in the top-left.",
+	hit_marker_enabled = "Show the victim | part | damage bar when a hit registers.",
+	menu_scale = "Whole-menu UI scale multiplier.",
+	notify_scale = "Scale multiplier for notification toasts.",
+	hit_marker_width = "Width of the hit marker bar in pixels.",
+	hit_marker_height = "Height of the hit marker bar in pixels.",
+	low_fps_on_minimize = "When unfocused/minimized the embedded HUD crawls to 4 updates per second.",
+	ui_width = "Menu window width in pixels.",
+	ui_height = "Menu window height in pixels.",
+	watermark = "Top-right OV-X watermark with live FPS and ping.",
+	theme = "Accent palette for the whole menu. Applies immediately.",
+	font = "Typeface for every label in the menu. Applies immediately.",
+	hud_card_pos = "Dragged rest position of the Target Info panel (saved into configs).",
+	hud_staff_pos = "Dragged rest position of the Staff panel (saved into configs).",
+	hud_inv_pos = "Dragged rest position of the Inventory panel (saved into configs).",
+}
+
+-- floating tooltip window (single instance, parked above everything)
+local tooltipFrame, tooltipText
+tooltipFrame = new("Frame", {
+	Name = "Tooltip",
+	Parent = screenGui,
+	AnchorPoint = Vector2.new(0, 0),
+	Size = UDim2.fromOffset(232, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundColor3 = Color3.fromRGB(8, 8, 8),
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 110,
+})
+new("UIStroke", { Parent = tooltipFrame, Color = ACCENT, Thickness = 1, Transparency = 0.35 })
+new("UIPadding", { Parent = tooltipFrame, PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) })
+tooltipText = new("TextLabel", {
+	Parent = tooltipFrame,
+	Size = UDim2.new(1, 0, 0, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1,
+	Text = "",
+	TextColor3 = TEXT,
+	FontFace = pfont(Enum.FontWeight.Regular),
+	TextSize = 11,
+	TextWrapped = true,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Center,
+	ZIndex = 111,
+})
+local tooltipVisible = false
+local function mouseScreenPos()
+	local ok, loc = pcall(function() return UserInputService:GetMouseLocation() end)
+	loc = ok and loc or Vector2.new(200, 200)
+	local ok2, inset = pcall(function() return game:GetService("GuiService"):GetGuiInset() end)
+	local iy = (ok2 and typeof(inset) == "Vector2") and inset.Y or 0
+	return Vector2.new(loc.X, loc.Y - iy)
+end
+function UI.attachTooltip(row, text)
+	if type(text) ~= "string" or text == "" then
+		return
+	end
+	local label = row:FindFirstChildWhichIsA("TextLabel")
+	local target = label or row
+	row.MouseEnter:Connect(function()
+		tooltipText.Text = text
+		local pos = mouseScreenPos()
+		local vp = Vector2.new(580, 640)
+		pcall(function() vp = workspace.CurrentCamera.ViewportSize end)
+		local w = 232
+		local x = clamp(pos.X + 14, 4, math.max(4, vp.X - w - 4))
+		tooltipFrame.Position = UDim2.fromOffset(x, math.max(4, pos.Y + 18))
+		tooltipFrame.Visible = true
+		tooltipVisible = true
+	end)
+	row.MouseLeave:Connect(function()
+		tooltipFrame.Visible = false
+		tooltipVisible = false
+	end)
+end
+function UI.hideTooltip()
+	tooltipFrame.Visible = false
+	tooltipVisible = false
+end
+trackConnection(UserInputService.InputBegan:Connect(function()
+	UI.hideTooltip()
+end))
+
+-- flash a row after a palette jump: accent the label, fade back
+function UI.flashRow(row)
+	local label = row:FindFirstChildWhichIsA("TextLabel")
+	if not label then
+		return
+	end
+	local orig = label.TextColor3
+	label.TextColor3 = ACCENT
+	task.delay(0.9, function()
+		tween(label, { TextColor3 = orig }, 0.6)
+	end)
+end
+
+-- misc-page jump: scroll a page so `content` (a section body) is at the top
+function UI.jumpToSection(content)
+	local target = content
+	while target and not target:IsA("ScrollingFrame") do
+		target = target.Parent
+	end
+	if not target then
+		return
+	end
+	local section = content.Parent and content.Parent.Parent or content
+	task.defer(function()
+		pcall(function()
+			local y = section.AbsolutePosition.Y - target.AbsolutePosition.Y + target.CanvasPosition.Y - 10
+			target.CanvasPosition = Vector2.new(0, math.max(0, y))
+		end)
+	end)
+end
+
+return UI
+end)()
+
 -- ============ row builders (gamesense chrome) ============
 local popSections = {}
 local function registerPop(frame)
@@ -4173,6 +4341,7 @@ end
 
 -- Section: black outline -> 40 inline -> 23 body with bold title.
 local function makeSection(host, title)
+	HanamiUI.BUILD_SECTION = title
 	local outline = new("Frame", {
 		Name = title,
 		Parent = host,
@@ -4362,6 +4531,8 @@ local function makeToggle(parent, labelText, flagName, risky)
 			tween(boxScale, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
 		end)
 	end)
+	HanamiUI.attachTooltip(row, HanamiUI.TIPS[flagName])
+	HanamiUI.menuIndex[#HanamiUI.menuIndex + 1] = { tab = HanamiUI.BUILD_TAB, section = HanamiUI.BUILD_SECTION, label = labelText, flag = flagName, row = row }
 	return row
 end
 
@@ -4463,6 +4634,8 @@ local function makeSlider(parent, labelText, flagName, min, max, step, suffix)
 			dragging = false
 		end
 	end))
+	HanamiUI.attachTooltip(row, HanamiUI.TIPS[flagName])
+	HanamiUI.menuIndex[#HanamiUI.menuIndex + 1] = { tab = HanamiUI.BUILD_TAB, section = HanamiUI.BUILD_SECTION, label = labelText, flag = flagName, row = row }
 	return row
 end
 
@@ -4615,6 +4788,8 @@ local function makeDropdown(parent, labelText, flagName, options)
 	back.MouseButton1Click:Connect(function()
 		setListVisible(not listOpen)
 	end)
+	HanamiUI.attachTooltip(row, HanamiUI.TIPS[flagName])
+	HanamiUI.menuIndex[#HanamiUI.menuIndex + 1] = { tab = HanamiUI.BUILD_TAB, section = HanamiUI.BUILD_SECTION, label = labelText, flag = flagName, row = row }
 	return row
 end
 
@@ -4641,7 +4816,7 @@ end
 local BTN_FACE = Color3.fromRGB(74, 74, 74)
 local BTN_FACE_HOVER = Color3.fromRGB(99, 99, 99)
 local BTN_TEXT = Color3.fromRGB(229, 229, 229)
-local function makeButton(parent, text, onClick)
+local function makeButton(parent, text, onClick, tip)
 	local btn = new("TextButton", {
 		Parent = parent,
 		Size = UDim2.new(1, 0, 0, 22),
@@ -4664,6 +4839,8 @@ local function makeButton(parent, text, onClick)
 			warn("[Hanami] button '" .. text .. "' error: " .. tostring(err))
 		end
 	end)
+	HanamiUI.attachTooltip(btn, tip or ("Runs: " .. text))
+	HanamiUI.menuIndex[#HanamiUI.menuIndex + 1] = { tab = HanamiUI.BUILD_TAB, section = HanamiUI.BUILD_SECTION, label = text, flag = nil, row = btn }
 	return btn
 end
 
@@ -4815,6 +4992,7 @@ end
 
 -- ---- Combat ----
 do
+	HanamiUI.BUILD_TAB = "Combat"
 	local page = makePage("Combat")
 	local colL, colR = twoColumns(page)
 
@@ -4844,6 +5022,7 @@ end
 
 -- ---- ESP ----
 do
+	HanamiUI.BUILD_TAB = "ESP"
 	local page = makePage("ESP")
 	local colL, colR = twoColumns(page)
 
@@ -4875,6 +5054,7 @@ end
 
 -- ---- World Visuals ----
 do
+	HanamiUI.BUILD_TAB = "World Visuals"
 	local page = makePage("World Visuals")
 	local colL, colR = twoColumns(page)
 
@@ -4889,6 +5069,7 @@ end
 
 -- ---- Misc / Exploits ----
 do
+	HanamiUI.BUILD_TAB = "Misc / Exploits"
 	local page = makePage("Misc / Exploits")
 	local colL, colR = twoColumns(page)
 
@@ -5439,6 +5620,7 @@ do
 end
 
 -- ============ Settings ============
+HanamiUI.BUILD_TAB = "Settings"
 local settingsPage = makePage("Settings")
 
 ;(function() -- keep file-scope locals under the 200 limit
@@ -5844,6 +6026,7 @@ Hanami.OnFlag("menu_scale", function(v)
 end)
 
 -- ============ Players ============
+HanamiUI.BUILD_TAB = "Players"
 local playersPage = makePage("Players")
 local rosterSection = makeSection(playersPage, "Roster")
 local rosterRowMap = {}
