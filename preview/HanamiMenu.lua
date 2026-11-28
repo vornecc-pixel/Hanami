@@ -983,6 +983,29 @@ local function trackConnection(conn)
 	return conn
 end
 
+-- task.delay never fires on this executor — every delayed action goes through
+-- this Heartbeat queue instead (os.clock based). Missing a delay here used to
+-- strand notifications/hit markers on screen FOREVER, which compounded into a
+-- gradual FPS sag over a long session.
+local delayedQueue = {}
+if RunServiceE and RunServiceE.Heartbeat then
+	trackConnection(RunServiceE.Heartbeat:Connect(function()
+		if #delayedQueue == 0 then return end
+		local tnow = os.clock()
+		for i = #delayedQueue, 1, -1 do
+			local item = delayedQueue[i]
+			if item and item.at <= tnow then
+				table.remove(delayedQueue, i)
+				pcall(item.fn)
+			end
+		end
+	end))
+end
+local function later(sec, fn)
+	if type(fn) ~= "function" then return end
+	delayedQueue[#delayedQueue + 1] = { at = os.clock() + (tonumber(sec) or 0), fn = fn }
+end
+
 -- ============ window chrome ============
 -- outer chrome 40 -> inner inline 60 -> body 20 with the dot-grid pattern,
 -- mirroring the reference layout (outline / inline / pattern holder).
@@ -1311,10 +1334,9 @@ function Hanami.Notify(title, text, duration)
 	})
 	reg(noteTitle, "text")
 	tween(note, { BackgroundTransparency = 0 }, 0.15)
-	task.delay(duration or 2.6, function()
+	later(duration or 2.6, function()
 		tween(note, { BackgroundTransparency = 1 }, 0.18)
-		task.wait(0.22)
-		note:Destroy()
+		later(0.22, function() pcall(function() note:Destroy() end) end)
 	end)
 end
 
@@ -1584,7 +1606,7 @@ local function cursorBurst(x, y)
 		sparks[#sparks + 1] = spark
 		tween(spark, { Position = UDim2.fromOffset(x + dx * dist, y + dy * dist), BackgroundTransparency = 1 }, 0.42, Enum.EasingStyle.Quad)
 	end
-	task.delay(0.55, function()
+	later(0.55, function()
 		activeBursts = activeBursts - 1
 		pcall(function()
 			ringF:Destroy()
@@ -4131,17 +4153,17 @@ if RunServiceE and RunServiceE.RenderStepped then
 				pcall(function() card.Visible = false end)
 			elseif style == "Fade" then
 				tween(card, { GroupTransparency = 1 }, 0.12, Enum.EasingStyle.Quad)
-				task.delay(0.15, function()
+				later(0.15, function()
 					if not shown then pcall(function() card.Visible = false end) end
 				end)
 			elseif style == "Slide" then
 				tween(card, { Position = offPos }, 0.12, Enum.EasingStyle.Quad)
-				task.delay(0.15, function()
+				later(0.15, function()
 					if not shown then pcall(function() card.Visible = false end) end
 				end)
 			else -- Slide & fade
 				tween(card, { GroupTransparency = 1, Position = offPos }, 0.12, Enum.EasingStyle.Quad)
-				task.delay(0.15, function()
+				later(0.15, function()
 					if not shown then pcall(function() card.Visible = false end) end
 				end)
 			end
@@ -4181,12 +4203,12 @@ if RunServiceE and RunServiceE.RenderStepped then
 			elseif style == "Fade" then
 				pcall(function() tween(invPanel, { BackgroundTransparency = 1 }, 0.14, Enum.EasingStyle.Quad) end)
 				pcall(function() tween(invPanelInner, { BackgroundTransparency = 1 }, 0.14, Enum.EasingStyle.Quad) end)
-				task.delay(0.16, function()
+				later(0.16, function()
 					if not invShown then pcall(function() invPanel.Visible = false end) end
 				end)
 			else -- Slide / Slide & fade
 				tween(invPanel, { Position = offPos }, 0.16, Enum.EasingStyle.Quad)
-				task.delay(0.2, function()
+				later(0.2, function()
 					if not invShown then pcall(function() invPanel.Visible = false end) end
 				end)
 			end
@@ -4401,7 +4423,7 @@ end
 local function hideWindow()
 	setMenuCursor(false)
 	tween(uiScaleAnim, { Scale = 0.92 }, 0.15, Enum.EasingStyle.Quad)
-	task.delay(0.15, function()
+	later(0.15, function()
 		outline.Visible = false
 	end)
 end
@@ -4685,7 +4707,7 @@ local function showUnloaded()
 	tween(unloadedGui, { BackgroundTransparency = 0.42 }, 0.3)
 	hideWindow()
 	-- farewell choreography: logo pops in, the quote types itself, then the UI dies
-	task.delay(0.12, function()
+	later(0.12, function()
 		tween(unloadedLogoScale, { Scale = 1 }, 0.6, Enum.EasingStyle.Back)
 		tween(unloadedKicker, { TextTransparency = 0 }, 0.5)
 		pcall(function()
@@ -4697,21 +4719,25 @@ local function showUnloaded()
 			end
 		end)
 	end)
-	task.delay(0.55, function()
+	later(0.55, function()
 		local full = "We don't dominate, We already won."
+		-- type via the Heartbeat timer queue (one char per tick) — a blocking
+		-- loop here would hitch the whole game frame for over a second
 		for i = 1, #full do
-			if not lifecycle.alive then
-				return
-			end
-			unloadedQuote.Text = full:sub(1, i) .. "▌"
-			task.wait(0.032)
+			local n = i
+			later(n * 0.032, function()
+				if not lifecycle.alive then return end
+				unloadedQuote.Text = full:sub(1, n) .. "▌"
+			end)
 		end
-		unloadedQuote.Text = full
-		tween(unloadedQuoteGlow, { TextTransparency = 0.72 }, 0.4)
-		tween(unloadedTerminal, { TextTransparency = 0 }, 0.4)
-		tween(unloadedFooter, { TextTransparency = 0 }, 0.4)
+		later(#full * 0.032 + 0.02, function()
+			unloadedQuote.Text = full
+			tween(unloadedQuoteGlow, { TextTransparency = 0.72 }, 0.4)
+			tween(unloadedTerminal, { TextTransparency = 0 }, 0.4)
+			tween(unloadedFooter, { TextTransparency = 0 }, 0.4)
+		end)
 	end)
-	task.delay(4.8, function()
+	later(4.8, function()
 		pcall(function()
 			if unloadedRingSpin then
 				unloadedRingSpin:Cancel()
@@ -4849,7 +4875,7 @@ do
 			snd:Play()
 			local okEnded = pcall(function() snd.Ended:Once(function() pcall(function() snd:Destroy() end) end) end)
 			if not okEnded then
-				task.delay(6, function() pcall(function() snd:Destroy() end) end)
+				later(6, function() pcall(function() snd:Destroy() end) end)
 			end
 		end)
 	end
@@ -5486,13 +5512,13 @@ do
 		for _, entry in ipairs(slot.bars) do
 			tween(entry.bar, { BackgroundTransparency = 1 }, 0.5, Enum.EasingStyle.Quad)
 		end
-		task.delay(1.7, function()
+		later(1.7, function()
 			if token ~= slot.token then return end
 			tween(slot.outer, { BackgroundTransparency = 1 }, 0.3)
 			tween(slot.inner, { BackgroundTransparency = 1 }, 0.3)
 			for _, label in ipairs(slot.labels) do tween(label, { TextTransparency = 1 }, 0.3) end
 		end)
-		task.delay(2.1, function()
+		later(2.1, function()
 			if token ~= slot.token then return end
 			slot.frame.Visible = false
 		end)
@@ -5924,7 +5950,7 @@ function UI.flashRow(row)
 	end
 	local orig = label.TextColor3
 	label.TextColor3 = ACCENT
-	task.delay(0.9, function()
+	later(0.9, function()
 		tween(label, { TextColor3 = orig }, 0.6)
 	end)
 end
@@ -6496,7 +6522,7 @@ local function makeToggle(parent, labelText, flagName, risky)
 	hit.MouseButton1Click:Connect(function()
 		setFlag(flagName, not Flags[flagName])
 		tween(boxScale, { Scale = 0.72 }, 0.08, Enum.EasingStyle.Quad)
-		task.delay(0.08, function()
+		later(0.08, function()
 			tween(boxScale, { Scale = 1 }, 0.3, Enum.EasingStyle.Back)
 		end)
 	end)
@@ -6751,7 +6777,7 @@ local function makeDropdown(parent, labelText, flagName, options)
 		else
 			tween(list, { Size = UDim2.new(1, 0, 0, 4) }, 0.14)
 			tween(caret, { Rotation = 0 }, 0.14)
-			task.delay(0.14, function()
+			later(0.14, function()
 				list.Visible = false
 			end)
 		end
@@ -6962,7 +6988,7 @@ local function makeWeaponSelector(parent)
 
 	back.MouseButton1Click:Connect(function()
 		tween(backScale, { Scale = 0.96 }, 0.08, Enum.EasingStyle.Quad)
-		task.delay(0.08, function() tween(backScale, { Scale = 1 }, 0.26, Enum.EasingStyle.Back) end)
+		later(0.08, function() tween(backScale, { Scale = 1 }, 0.26, Enum.EasingStyle.Back) end)
 		local current = tostring(Flags.weapon)
 		local index = 1
 		for i, name in ipairs(WEAPON_ORDER) do
@@ -8535,7 +8561,7 @@ do
 		else
 			if HanamiFinder.search then HanamiFinder.search(canonical) end
 		end
-		task.delay(0.35, function()
+		later(0.35, function()
 			if gen == findGen then refreshFinderRows() end
 		end)
 	end
@@ -9631,7 +9657,7 @@ local function animatePageIn(page)
 	end)
 	for i, reg in ipairs(regs) do
 		reg.scale.Scale = 0.62
-		task.delay((i - 1) * 0.055, function()
+		later((i - 1) * 0.055, function()
 			tween(reg.scale, { Scale = 1 }, 0.32, Enum.EasingStyle.Back)
 		end)
 	end
@@ -10027,18 +10053,37 @@ do
 		if fpsAccum >= 0.5 then
 			fpsAccum = 0
 			fpsLabel.Text = string.format("%d FPS", math.floor(fpsSmooth + 0.5))
-			local pingOk, pingValue = pcall(function()
-				local stats = game:GetService("Stats")
-				if type(stats.GetAveragePing) == "function" then
-					return stats:GetAveragePing()
+			local ms = nil
+			-- preferred: documented client API, returns SECONDS — needs x1000
+			local okG, gp = pcall(function() return LocalPlayer:GetNetworkPing() end)
+			if okG and type(gp) == "number" and gp >= 0 then
+				ms = gp * 1000
+			end
+			-- second: executor-only performance stats, returns ms
+			if not ms then
+				local okS, sv = pcall(function()
+					local stats = game:GetService("Stats")
+					local item = stats and stats.Network and stats.Network:FindFirstChild("ServerStatsItem") and stats.Network.ServerStatsItem["Data Ping"]
+					return item and item:GetValue()
+				end)
+				if okS and type(sv) == "number" and sv >= 0 then
+					ms = (sv < 2) and (sv * 1000) or sv
 				end
-				local item = stats.Network and stats.Network:FindFirstChild("ServerStatsItem") and stats.Network.ServerStatsItem["Data Ping"]
-				return item and item:GetValue()
-			end)
-			if pingOk and type(pingValue) == "number" and pingValue >= 0 then
-				local ms = math.floor(pingValue + 0.5)
-				pingLabel.Text = ms .. " ms"
-				pingLabel.TextColor3 = (ms >= 250) and Color3.fromRGB(236, 74, 64) or (ms >= 150) and Color3.fromRGB(240, 210, 70) or TEXT_DIM
+			end
+			-- last resort: Stats:GetAveragePing() (units uncertain; guess by magnitude)
+			if not ms then
+				local okA, av = pcall(function()
+					local stats = game:GetService("Stats")
+					return stats and stats.GetAveragePing and stats:GetAveragePing()
+				end)
+				if okA and type(av) == "number" and av >= 0 then
+					ms = (av < 2) and (av * 1000) or av
+				end
+			end
+			if ms then
+				local shown = math.floor(ms + 0.5)
+				pingLabel.Text = shown .. " ms"
+				pingLabel.TextColor3 = (shown >= 250) and Color3.fromRGB(236, 74, 64) or (shown >= 150) and Color3.fromRGB(240, 210, 70) or TEXT_DIM
 			else
 				pingLabel.Text = "-- ms"
 				pingLabel.TextColor3 = TEXT_DIM
@@ -11159,7 +11204,7 @@ end)()
 											end
 										end
 										local claimId, part, point, when = row.id, lock.part, aimPoint, math.max((flightT or 0.05), 0.02)
-										task.delay(when, function()
+										later(when, function()
 											pcall(function()
 												remote:FireServer(claimId, 1, part, point, workspace:GetServerTimeNow())
 											end)
@@ -11983,7 +12028,7 @@ pcall(installBowHeldView)
 								-- a real bullet takes time to arrive; claiming on the same
 								-- frame is rejected past ~600m. Delay by travel time.
 								local claim, part, point = claimId, aimPart, aimPoint
-								task.delay(travel, function()
+								later(travel, function()
 									firingOwn = true
 									pcall(function()
 										HIT_REMOTE:FireServer(claim, 1, part, point, workspace:GetServerTimeNow())
@@ -12968,7 +13013,7 @@ end)()
 			local okEnded = pcall(function() snd.Ended:Once(function() pcall(function() snd:Destroy() end) end) end)
 			if not okEnded then
 				-- fallback: self-destruct after a generous window
-				task.delay(6, function() pcall(function() snd:Destroy() end) end)
+				later(6, function() pcall(function() snd:Destroy() end) end)
 			end
 		end)
 	end
@@ -13670,7 +13715,7 @@ end)()
 			end
 		end)
 		if not tweenOk then
-			task.delay(life, function() pcall(function() tracer:Destroy() end) end)
+			later(life, function() pcall(function() tracer:Destroy() end) end)
 		end
 	end
 	local function spawnTrail(folder, startPos, endPos, color, w, life)
@@ -13723,7 +13768,7 @@ end)()
 		if not tweenOk then
 			pcall(function() bolt.CFrame = goal end)
 		end
-		task.delay(flight + life + 0.05, function() pcall(function() bolt:Destroy() end) end)
+		later(flight + life + 0.05, function() pcall(function() bolt:Destroy() end) end)
 	end
 	local function spawnDualRail(folder, startPos, endPos, color, w, life)
 		-- twin bolts offset perpendicular to the path (a sci-fi railgun look)
@@ -13769,7 +13814,7 @@ end)()
 				if tween.Completed and tween.Completed.Connect then
 					tween.Completed:Connect(function() pcall(function() shard:Destroy() end) end)
 				end
-				task.delay(life + 0.1, function() pcall(function() shard:Destroy() end) end)
+				later(life + 0.1, function() pcall(function() shard:Destroy() end) end)
 			end)
 		end
 	end
@@ -14123,7 +14168,7 @@ end)()
 		local cam = workspace and workspace.CurrentCamera
 		if cam and cam.ChildAdded and cam.ChildAdded.Connect then
 			trackConnection(cam.ChildAdded:Connect(function(child)
-				task.delay(0.05, function()
+				later(0.05, function()
 					pcall(function()
 						if child and child.Parent and child:IsA("Model") and isViewmodelish(child) then
 							local held = getEquippedWeapon()
