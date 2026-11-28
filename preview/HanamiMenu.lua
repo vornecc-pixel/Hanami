@@ -731,7 +731,11 @@ HanamiConfig = (function()
 	local memoryAutoload = nil
 	local function applyConfigData(data)
 		for k, v in pairs(DEFAULTS) do
-			Flags[k] = data[k] ~= nil and data[k] or v
+			if data[k] ~= nil then
+				Flags[k] = data[k]
+			else
+				Flags[k] = v
+			end
 		end
 		for _, sync in ipairs(syncs) do
 			pcall(sync)
@@ -4707,10 +4711,10 @@ UI.TIPS = {
 	fv_timecycle = "Lighting time-of-day profile label. Applied by your own code.",
 	speed_enabled = "Speed boost: adds extra studs on top of your walk speed (capped 1-8). Hold nothing — works on foot.",
 	speed_studs = "Extra walk speed added on top of your normal speed. Hard-capped at 1-8 studs.",
-	spider = "Spider: climb up obstacles by walking into them. Hold Left Shift to phase over spider when Phase is on.",
+	spider = "Spider: climb up obstacles by walking into them (Velocity default; Impulse / CFrame / Part modes).",
 	sp_mode = "Spider climb mode: Velocity (default), Impulse, CFrame or Part (invisible truss column).",
 	sp_speed = "Spider climb speed in studs per second.",
-	freecam = "Freecam: detaches the camera — WASD/EQE fly it, Left Shift slows down.",
+	freecam = "Freecam: detaches the camera — W/A/S/D + Q/E fly it, Left Shift slows down. WASD-type movement keys are swallowed while active.",
 	fc_mode = "Freecam mode: Classic (camera-controller hook) or Roblox (native FreeCamera module).",
 	fc_speed = "Freecam fly speed in studs per second.",
 	target_info_viewer = "Floating panel tracking your pinned or crosshair target: name, health, distance.",
@@ -5884,7 +5888,6 @@ do
 	local s1 = makeSection(colL, "Movement")
 	makeToggle(s1, "Speed boost", "speed_enabled")
 	makeSlider(s1, "Extra studs (1–8)", "speed_studs", 1, 8, 1, " studs")
-	makeToggle(s1, "Spider", "spider")
 
 	local spiderSec = makeSection(colL, "Spider")
 	makeToggle(spiderSec, "Enabled", "spider")
@@ -5905,7 +5908,7 @@ do
 	makeToggle(s2, "Freecam", "freecam")
 	makeDropdown(s2, "Freecam mode", "fc_mode", { "Classic", "Roblox" })
 	makeSlider(s2, "Fly speed", "fc_speed", 1, 150, 1, " studs")
-	makeLabel(s2, "Speed adds up to 8 extra studs on top of your walk speed. Spider: hold Left Shift while Phase is on to phase instead of climb.")
+	makeLabel(s2, "Speed adds up to 8 extra studs on top of your walk speed. Spider mode: Velocity is the most reliable; Part spawns an invisible truss column to stand on.")
 
 	local s3 = makeSection(colR, "Viewers & Detectors")
 	makeToggle(s3, "Target Info Viewer", "target_info_viewer")
@@ -10172,6 +10175,251 @@ end)()
 			end)
 		end)
 	end))
+end)()
+
+-- ============================ MOVEMENT: SPEED / SPIDER / FREECAM ============================
+-- Speed = extra studs on top of the Humanoid's own walk speed (hard-capped
+-- 1–8), nothing else. Spider = the four vape/OVX climb modes. Freecam =
+-- Classic (camera-controller hook) or Roblox (native FreeCamera module).
+;(function()
+	local lp = LocalPlayer
+
+	local function charInfo()
+		local char = lp.Character
+		if not char then return nil end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		local root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+		if not (hum and root) then return nil end
+		if hum.Health ~= nil and hum.Health <= 0 then return nil end
+		return char, hum, root
+	end
+	local function velOf(root)
+		local ok, v = pcall(function() return root.AssemblyLinearVelocity end)
+		if ok and v then return v end
+		return Vector3.new(0, 0, 0)
+	end
+	local function setVel(root, v)
+		pcall(function() root.AssemblyLinearVelocity = v end)
+	end
+
+	-- ——— SPEED (extra studs only) ———
+	local speedConn = nil
+	local function speedStop()
+		if speedConn then pcall(function() speedConn:Disconnect() end) speedConn = nil end
+	end
+	local function speedStart()
+		speedStop()
+		if not (RunServiceE and RunServiceE.PreSimulation) then return end
+		speedConn = RunServiceE.PreSimulation:Connect(function()
+			local char, hum, root = charInfo()
+			if not char then return end
+			local okState, state = pcall(function() return hum:GetState() end)
+			if okState and state == Enum.HumanoidStateType.Climbing then return end
+			local dir = hum.MoveDirection
+			if not dir or dir.Magnitude < 0.05 then return end
+			local extra = math.clamp(tonumber(Flags.speed_studs) or 0, 1, 8)
+			local ws = tonumber(hum.WalkSpeed) or 16
+			local flat = Vector3.new(dir.Unit.X, 0, dir.Unit.Z) * (ws + extra)
+			setVel(root, Vector3.new(flat.X, velOf(root).Y, flat.Z))
+		end)
+	end
+
+	-- ——— SPIDER ———
+	local active = false
+	local truss = nil
+	local spiderConn = nil
+	local rayCheck = nil
+	pcall(function()
+		if type(RaycastParams) == "table" and RaycastParams.new then
+			rayCheck = RaycastParams.new()
+			pcall(function() rayCheck.RespectCanCollide = true end)
+		end
+	end)
+	local function spiderStop()
+		if spiderConn then pcall(function() spiderConn:Disconnect() end) spiderConn = nil end
+		if truss then pcall(function() truss:Destroy() end) truss = nil end
+		active = false
+	end
+	local function spiderStart()
+		spiderStop()
+		if not (RunServiceE and RunServiceE.PreSimulation) then return end
+		spiderConn = RunServiceE.PreSimulation:Connect(function(dt)
+			local char, hum, root = charInfo()
+			if not char then return end
+			if not rayCheck then return end
+			local cam = workspace and workspace.CurrentCamera
+			local hip = 2
+			pcall(function() hip = math.max(hum.HipHeight or 2, 2) end)
+			local mode = tostring(Flags.sp_mode or "Velocity")
+			pcall(function()
+				rayCheck.FilterDescendantsInstances = { cam, char, truss }
+				rayCheck.CollisionGroup = root.CollisionGroup
+			end)
+			if mode ~= "Part" then
+				local vec = hum.MoveDirection * 2.5
+				local ray = nil
+				if vec.Magnitude > 0.05 then
+					pcall(function()
+						ray = workspace:Raycast(root.Position - Vector3.new(0, hip - 0.5, 0), vec, rayCheck)
+					end)
+				end
+				if active and not ray then
+					local lv = velOf(root)
+					setVel(root, Vector3.new(lv.X, 0, lv.Z))
+				end
+				active = ray ~= nil
+				if active and ray.Normal and ray.Normal.Y == 0 then
+					if Flags.sp_state then
+						pcall(function() hum:ChangeState(Enum.HumanoidStateType.Climbing) end)
+					end
+					local lv = velOf(root)
+					setVel(root, Vector3.new(lv.X, 0, lv.Z))
+					local value = tonumber(Flags.sp_speed) or 30
+					if mode == "CFrame" then
+						root.CFrame = root.CFrame + Vector3.new(0, value * (dt or 0.016), 0)
+					elseif mode == "Impulse" then
+						pcall(function() root:ApplyImpulse(Vector3.new(0, value, 0) * root.AssemblyMass) end)
+					else
+						local lv2 = velOf(root)
+						setVel(root, Vector3.new(lv2.X, lv2.Y + value, lv2.Z))
+					end
+				end
+			else
+				-- Part mode: an invisible truss under the cursor
+				if not (truss and truss.Parent) then
+					if truss then pcall(function() truss:Destroy() end) truss = nil end
+					pcall(function()
+						truss = Instance.new("TrussPart")
+						truss.Size = Vector3.new(2, 2, 2)
+						truss.Transparency = 1
+						truss.Anchored = true
+						truss.Parent = cam or char
+					end)
+				end
+				local ray = nil
+				pcall(function()
+					ray = workspace:Raycast(root.Position - Vector3.new(0, hip - 0.5, 0), root.CFrame.LookVector * 2, rayCheck)
+				end)
+				if truss then
+					pcall(function()
+						truss.Position = ray and (ray.Position - ray.Normal * 0.9) or Vector3.new(0, -9999, 0)
+					end)
+				end
+			end
+		end)
+	end
+
+	-- ——— FREECAM ———
+	local ctxOk, ctx = pcall(function() return game:GetService("ContextActionService") end)
+	if not ctxOk then ctx = nil end
+	local randomkey = tostring(os.clock()):gsub("%.", "")
+	pcall(function()
+		local httpSvc = game:GetService("HttpService")
+		if httpSvc and httpSvc.GenerateGUID then
+			local ok, guid = pcall(function() return httpSvc:GenerateGUID(false) end)
+			if ok and guid then randomkey = guid end
+		end
+	end)
+	local fcModule, fcOld, fcConn = nil, nil, nil
+	local function freecamStop()
+		pcall(function() if ctx then ctx:UnbindAction("FreecamKeyboard" .. randomkey) end end)
+		if fcModule and fcOld then
+			pcall(function() fcModule.activeCameraController.GetSubjectPosition = fcOld end)
+		end
+		fcModule, fcOld = nil, nil
+		if fcConn then pcall(function() fcConn:Disconnect() end) fcConn = nil end
+		pcall(function()
+			local fcScript = game:GetService("CoreGui").RobloxGui.Modules.Server.FreeCamera.FreeCamera
+			fcScript:SetAttribute("FreecamEnabled", false)
+		end)
+	end
+	local function freecamStart()
+		freecamStop()
+		if tostring(Flags.fc_mode or "Classic") == "Roblox" then
+			task.spawn(function()
+				pcall(function()
+					if not lp.PlayerGui then return end
+					if not lp.PlayerGui:FindFirstChild("Freecam") then
+						local gui = Instance.new("ScreenGui")
+						gui.ResetOnSpawn = false
+						gui.Name = "Freecam"
+						pcall(function() gui.Parent = lp.PlayerGui end)
+					end
+					local fcScript = game:GetService("CoreGui").RobloxGui.Modules.Server.FreeCamera.FreeCamera
+					local req = (getrenv and getrenv().require) or require
+					req(fcScript)
+					fcScript:SetAttribute("FreecamEnabled", true)
+				end)
+			end)
+			return
+		end
+		task.spawn(function()
+			local camera = workspace and workspace.CurrentCamera
+			if not camera then return end
+			local module = nil
+			if type(getconnections) == "function" then
+				local tries = 0
+				repeat
+					tries = tries + 1
+					for _, connection in ipairs(getconnections(camera:GetPropertyChangedSignal("CameraType"))) do
+						if connection.Function then
+							local ok, m = pcall(debug.getupvalue, connection.Function, 1)
+							if ok and type(m) == "table" then module = m end
+							if module then break end
+						end
+					end
+					if module or not Flags.freecam or tries > 100 then break end
+					task.wait(0.1)
+				until module or not Flags.freecam
+			end
+			if module and module.activeCameraController and Flags.freecam then
+				fcModule = module
+				fcOld = module.activeCameraController.GetSubjectPosition
+				local camPos = nil
+				pcall(function() camPos = fcOld(module.activeCameraController) end)
+				if typeof(camPos) ~= "Vector3" then camPos = camera.CFrame.Position end
+				module.activeCameraController.GetSubjectPosition = function()
+					return camPos
+				end
+				if RunServiceE and RunServiceE.PreSimulation then
+					fcConn = RunServiceE.PreSimulation:Connect(function(dt)
+						if not Flags.freecam then return end
+						if UserInputService:GetFocusedTextBox() then return end
+						local forward = (UserInputService:IsKeyDown(Enum.KeyCode.W) and -1 or 0) + (UserInputService:IsKeyDown(Enum.KeyCode.S) and 1 or 0)
+						local side = (UserInputService:IsKeyDown(Enum.KeyCode.A) and -1 or 0) + (UserInputService:IsKeyDown(Enum.KeyCode.D) and 1 or 0)
+						local up = (UserInputService:IsKeyDown(Enum.KeyCode.Q) and -1 or 0) + (UserInputService:IsKeyDown(Enum.KeyCode.E) and 1 or 0)
+						local mult = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and 0.25 or 1
+						dt = dt * mult
+						local ok, newPos = pcall(function()
+							local frame = CFrame.lookAlong(camPos, camera.CFrame.LookVector) * CFrame.new(Vector3.new(side, up, forward) * ((tonumber(Flags.fc_speed) or 50) * dt))
+							return frame.Position
+						end)
+						if ok and newPos then camPos = newPos end
+					end)
+				end
+				pcall(function()
+					if not ctx then return end
+					ctx:BindActionAtPriority("FreecamKeyboard" .. randomkey, function()
+						return Enum.ContextActionResult.Sink
+					end, false, Enum.ContextActionPriority.High.Value,
+						Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
+						Enum.KeyCode.E, Enum.KeyCode.Q, Enum.KeyCode.Up, Enum.KeyCode.Down)
+				end)
+			end
+		end)
+	end
+
+	-- wiring: menu toggles drive connect/disconnect; applied again at boot for autoloaded configs
+	Hanami.OnFlag("speed_enabled", function(v) if v then speedStart() else speedStop() end end)
+	Hanami.OnFlag("spider", function(v) if v then spiderStart() else spiderStop() end end)
+	Hanami.OnFlag("freecam", function(v) if v then freecamStart() else freecamStop() end end)
+	if Flags.speed_enabled then speedStart() end
+	if Flags.spider then spiderStart() end
+	if Flags.freecam then freecamStart() end
+
+	trackConnection({ Disconnect = function()
+		speedStop(); spiderStop(); freecamStop()
+	end })
 end)()
 
 -- ============ boot ============
