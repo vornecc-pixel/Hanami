@@ -27,7 +27,7 @@ KEYS (when no text box is focused)
   F1  toggle this panel        F5  cycle lead (0 / .5 / 1 / 1.5)
   F6  toggle silent aim        F8  cycle claim mode (flight / instant / fixed 0.15)
   F7  flat-fire g=0 <-> auto   F9  toggle Range override (forces tool Range=100000)
-  F10 toggle bow bend path
+  F10 toggle bow bend path     F11 toggle Bullet Manipulation (CanQuery wall penetration + fire-frame cam snap)
 
 EVERYTHING ELSE via the console, e.g.:
   SATest.set("mode", "vault")   -- claim id source: "snap" a[4].id (default) | "vault" a[3] seed
@@ -36,6 +36,9 @@ EVERYTHING ELSE via the console, e.g.:
   SATest.set("maxDist", 0)      -- studs; 0 = unlimited
   SATest.set("npc", true)       -- also lock GunRange dummies / Sleepers / Scientists
   SATest.set("visibleOnly", false) -- true = only lock when the part is on clear LOS
+  SATest.set("manipulation", true) -- guns: penetrate walls (CanQuery off on blocking parts) + fire-frame camera snap; client-side only
+  SATest.set("manipDist", 30)      -- engage manipulation only within this studs distance
+  SATest.set("manipMaxParts", 3)   -- max blocking parts to strip CanQuery from
   SATest.set("teamCheck", true) -- skip teammates
   SATest.unload()               -- stop, restore Range attrs, remove panel
 
@@ -46,8 +49,10 @@ FAILURE GUIDE
       - server re-sims gravity -> F7 OFF, shots only land at short range
       - out of gun's range     -> F9 must be ON (Range override); check the
                                   panel shows range:ON and no "Range raise failed"
-      - target behind cover    -> the part must be consistent with origin+dir;
-                                  clear LOS shots are the baseline test
+      - target behind cover    -> F11 + it is client-side: CanQuery off on the
+                                  blocking parts pushes the client bullet ray
+                                  through; a server LOS check can still reject
+                                  the damage (that's the hard ceiling of this trick)
   * Hits land but sound/no marker: HitMarker is server->client, you cannot
     call it — count its absence vs presence instead of calling it.
   * Markers arrive instantly for far targets: claim fired before the bullet
@@ -101,6 +106,9 @@ SA = {
 	teamCheck = true,
 	npc = true,             -- lock GunRange dummies / Sleepers / Scientists
 	visibleOnly = false,    -- true => require clear LOS to the bone
+	manipulation = false,   -- guns: strip CanQuery on wall parts + fire-frame camera snap (client-side only)
+	manipDist = 30,         -- engage manipulation only within this studs distance
+	manipMaxParts = 3,      -- max blocking parts to strip CanQuery from
 	hud = true,             -- panel + Drawing helpers
 
 	-- diagnostics
@@ -108,6 +116,7 @@ SA = {
 	markers = 0,
 	suppressed = 0,
 	skippedNoPart = 0,
+	manipRuns = 0,          -- frames the manipulation actually engaged
 	lastFire = nil,         -- { dist, flight, claimId, mode, t, bone, name }
 	logBuf = {},
 }
@@ -236,7 +245,119 @@ local function clearLOS(from, to, model)
 	return false
 end
 
-local locked = nil -- { part, point, model, name, bone }
+-- single master switch for the whole testbed (hook, manip, unload)
+local saActive = true
+local locked = nil -- { part, point, model, name, bone } (hoisted: manipSnap closes over it)
+
+----------------------------------------------------------------------
+-- bullet manipulation (CanQuery wall penetration) — guns only
+--   priority 102: locked + covered + within manipDist -> disable CanQuery
+--     on the blocking parts (up to manipMaxParts), snap camera at target.
+--   priority 104: restore camera + CanQuery. The gun's own client raycast
+--   (between 102 and 104) passes through the disabled parts. Client-side
+--   only — a server LOS check will still reject the damage.
+----------------------------------------------------------------------
+local manipParams
+do
+	local ok, rp = pcall(function() return RaycastParams.new() end)
+	if ok and rp then
+		pcall(function()
+			rp.FilterType = Enum.RaycastFilterType.Exclude
+			rp.IgnoreWater = true
+		end)
+		manipParams = rp
+	end
+end
+local manipDisabled = {}
+local manipCamera, manipSnapCF = nil, nil
+
+local function manipIsCharacterPart(inst)
+	local ancestor = inst and inst.Parent
+	local hops = 0
+	while ancestor and hops < 12 do
+		hops = hops + 1
+		local ok, has = pcall(function()
+			return ancestor:FindFirstChildOfClass("Humanoid") ~= nil
+		end)
+		if ok and has then return true end
+		ancestor = ancestor.Parent
+	end
+	return false
+end
+
+local function manipRestore()
+	for i = #manipDisabled, 1, -1 do
+		local entry = manipDisabled[i]
+		pcall(function() entry.part.CanQuery = entry.original end)
+		manipDisabled[i] = nil
+	end
+	if manipCamera and manipSnapCF then
+		pcall(function() manipCamera.CFrame = manipSnapCF end)
+	end
+	manipCamera, manipSnapCF = nil, nil
+end
+
+local function manipClearPath(origin, targetPos, targetModel)
+	if not manipParams then return false end
+	local maxParts = tonumber(SA.manipMaxParts) or 3
+	local filt = { lp.Character }
+	if targetModel then filt[#filt + 1] = targetModel end
+	pcall(function() manipParams.FilterDescendantsInstances = filt end)
+	local dir = targetPos - origin
+	local count = 0
+	for _ = 1, maxParts + 2 do
+		if count >= maxParts then return false end
+		local result
+		local ok = pcall(function() result = workspace:Raycast(origin, dir, manipParams) end)
+		if not ok then return false end
+		if result == nil then return true end
+		local inst = result.Instance
+		if not inst then return false end
+		local okA, isBase = pcall(function() return inst:IsA("BasePart") end)
+		if not (okA and isBase) then return false end
+		local okT, isTerr = pcall(function() return inst:IsA("Terrain") end)
+		if okT and isTerr then return false end
+		if manipIsCharacterPart(inst) then return false end
+		manipDisabled[#manipDisabled + 1] = { part = inst, original = inst.CanQuery }
+		pcall(function() inst.CanQuery = false end)
+		count = count + 1
+	end
+	return false
+end
+
+local function manipSnap()
+	if not (saActive and SA.enabled and SA.manipulation) then return end
+	local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+	if not tool or tool:GetAttribute("GunId") == nil then return end
+	local l = locked
+	if not (l and l.part and l.part.Parent) then return end
+	local cam = workspace and workspace.CurrentCamera
+	if not cam then return end
+	local point = l.point or l.part.Position
+	local origin = cam.CFrame.Position
+	local maxDist = tonumber(SA.manipDist) or 30
+	if (point - origin).Magnitude > maxDist then return end
+	if clearLOS(origin, point, l.model) then return end -- uncovered: nothing to penetrate
+	if manipClearPath(origin, point, l.model) then
+		manipCamera = cam
+		manipSnapCF = cam.CFrame
+		SA.manipRuns = SA.manipRuns + 1
+		pcall(function() cam.CFrame = CFrame.lookAt(origin, point) end)
+	else
+		manipRestore()
+	end
+end
+
+local MANIP_SNAP_BIND, MANIP_RESTORE_BIND = "SATManipSnap", "SATManipRestore"
+local manipBound, manipFallback = false, nil
+if type(RunService.BindToRenderStep) == "function" then
+	local ok1 = pcall(function() RunService:BindToRenderStep(MANIP_SNAP_BIND, 102, manipSnap) end)
+	local ok2 = pcall(function() RunService:BindToRenderStep(MANIP_RESTORE_BIND, 104, manipRestore) end)
+	manipBound = ok1 and ok2
+end
+if not manipBound then
+	manipFallback = RunService.RenderStepped:Connect(function() manipSnap() manipRestore() end)
+end
 
 local function pickBone(model)
 	local order = { SA.bone }
@@ -365,7 +486,8 @@ end
 ----------------------------------------------------------------------
 -- the fire hook (__namecall on FirearmsRemotes.Fire)
 ----------------------------------------------------------------------
-local saActive = true
+-- NOTE: saActive is hoisted above the manipulation block (the block's
+-- snapshot functions close over this single upvalue).
 local pendingId, pendingPart, pendingPoint = nil, nil, nil
 local firingOwn = false
 local hookError = nil
@@ -661,10 +783,10 @@ local function hudTick()
 	local lines = {
 		string.format("SATest  SA:%s  mode:%s  g:%s  claim:%s  lead:%.2f",
 			SA.enabled and "ON " or "OFF", tostring(SA.mode), gtxt, tostring(SA.claim), tonumber(SA.lead) or 0),
-		string.format("range:%s  bow:%s  fov:%d  bone:%s", SA.rangeOverride and "ON " or "off",
-			SA.bow and "ON " or "off", tonumber(SA.fov) or 0, tostring(SA.bone)),
+		string.format("range:%s  bow:%s  fov:%d  bone:%s  manip:%s", SA.rangeOverride and "ON " or "off",
+			SA.bow and "ON " or "off", tonumber(SA.fov) or 0, tostring(SA.bone), SA.manipulation and "ON " or "off"),
 			lockLine,
-		string.format("shots:%d  markers:%d  silent~:%d  suppressed:%d", SA.shots, SA.markers, silent, SA.suppressed),
+		string.format("shots:%d  markers:%d  silent~:%d  suppressed:%d  manip:%d", SA.shots, SA.markers, silent, SA.suppressed, SA.manipRuns),
 		last,
 	}
 	for i = 1, 4 do
@@ -711,7 +833,8 @@ local function onKey(input, _gps)
 	elseif kc == Enum.KeyCode.F7 then SA.flatFire = not SA.flatFire log("gravity %s", SA.flatFire and "FLAT (g=0)" or "AUTO (tool)")
 	elseif kc == Enum.KeyCode.F8 then cycleClaim() log("claim mode -> %s", tostring(SA.claim))
 	elseif kc == Enum.KeyCode.F9 then SA.rangeOverride = not SA.rangeOverride if not SA.rangeOverride then restoreRanges(nil) end log("range override %s", SA.rangeOverride and "ON" or "OFF")
-	elseif kc == Enum.KeyCode.F10 then SA.bow = not SA.bow log("bow bend %s", SA.bow and "ON" or "OFF") end
+	elseif kc == Enum.KeyCode.F10 then SA.bow = not SA.bow log("bow bend %s", SA.bow and "ON" or "OFF")
+	elseif kc == Enum.KeyCode.F11 then SA.manipulation = not SA.manipulation if not SA.manipulation then manipRestore() end log("manipulation %s (engagements:%d)", SA.manipulation and "ON" or "OFF", SA.manipRuns) end
 end
 
 ----------------------------------------------------------------------
@@ -762,7 +885,9 @@ SA.set = function(key, value)
 	elseif key == "maxDist" then SA.maxDist = math.max(0, tonumber(value) or 0)
 	elseif key == "bone" then SA.bone = tostring(value)
 	elseif key == "claim" then value = tostring(value) if value ~= "flight" and value ~= "instant" and value ~= "fixed" then return false end SA.claim = value
-	elseif key == "flatFire" or key == "rangeOverride" or key == "bow" or key == "bowInstant" or key == "npc" or key == "teamCheck" or key == "visibleOnly" or key == "hud" then
+	elseif key == "manipDist" then SA.manipDist = math.max(1, math.min(500, tonumber(value) or 30))
+	elseif key == "manipMaxParts" then SA.manipMaxParts = math.max(1, math.min(10, math.floor(tonumber(value) or 3)))
+	elseif key == "flatFire" or key == "rangeOverride" or key == "bow" or key == "bowInstant" or key == "npc" or key == "teamCheck" or key == "visibleOnly" or key == "hud" or key == "manipulation" then
 		local v = value
 		if type(v) == "string" then v = (v == "true" or v == "1" or v == "on") end
 		SA[key] = v and true or false
@@ -780,6 +905,10 @@ SA.unload = function()
 	SA.active = false
 	SA.enabled = false
 	restoreRanges(nil)
+	pcall(function() RunService:UnbindFromRenderStep(MANIP_SNAP_BIND) end)
+	pcall(function() RunService:UnbindFromRenderStep(MANIP_RESTORE_BIND) end)
+	if manipFallback then pcall(function() manipFallback:Disconnect() end) end
+	manipRestore()
 	for _, c in pairs(conns) do pcall(function() c:Disconnect() end) end
 	if bowOrigHV and bowHVTarget and type(restorefunction) == "function" then pcall(restorefunction, bowOrigHV, bowHVTarget) end
 	bowOrigHV, bowHVTarget, bowHooked = nil, nil, false

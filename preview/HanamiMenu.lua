@@ -493,6 +493,9 @@ local DEFAULTS = {
 	sa_bow_lead = 1,
 	sa_bow_instant = false,
 	sa_max_dist = 0,
+	sa_manip = false,         -- bullet manipulation (guns): strip CanQuery on wall parts + fire-frame camera snap
+	sa_manip_dist = 30,       -- engage only within this distance of the locked target
+	sa_manip_maxparts = 3,    -- max wall parts to disable CanQuery on
 	-- Triggerbot (OVX port; reuses the silent-aim lock/FOV)
 	tb_enabled = false,
 	tb_npc = true,
@@ -4980,6 +4983,9 @@ UI.TIPS = {
 	sa_bow = "Bow & lead arc. Only works with Snap on shot — forced off in Silent aim mode. Aims with a ballistic arc, leading moving targets.",
 	sa_bow_lead = "How far ahead of a moving target to aim, 0 disables lead, 1.5 anticipates most. Applies to the bow arc and to gun bullets (lead = velocity x time of flight).",
 	sa_bow_instant = "Bows & crossbows: claim the hit the moment the arrow reaches the predicted point — the same client claim the game itself sends on arrow impact. Requires Silent Aim + Snap on shot + Bow & lead arc. Does nothing on servers that do not trust client claims.",
+	sa_manip = "Bullet Manipulation (guns only): locked + covered target within Manipulation dist — disables CanQuery on up to N wall parts so the client bullet raycast passes through, and snaps the camera at the target for the fire frame only (restored before render, invisible). CanQuery is client-side only: a server-side LOS check can still reject the damage.",
+	sa_manip_dist = "Max camera-to-target distance for Bullet Manipulation to engage.",
+	sa_manip_maxparts = "Max number of blocking parts Bullet Manipulation may strip CanQuery from. Terrain and (other) characters are never touched.",
 	ka_enabled = "Kill aura: auto-swings the held melee tool at the nearest player/NPC in reach.",
 	w_enabled = "World ESP: draws name + distance for trees, rocks, loot, mobs, vehicles, airdrops etc.",
 	af_enabled = "Auto farm: auto-equips a melee tool and strikes nearby nodes (weakspots first).",
@@ -5932,7 +5938,10 @@ do
 	makeSlider(aimbot, "Bow & gun lead", "sa_bow_lead", 0, 1.5, 0.05, "×")
 	makeToggle(aimbot, "Bow instant hit", "sa_bow_instant")
 	makeSlider(aimbot, "Max distance", "sa_max_dist", 0, 5000, 10, "m")
-	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Guns redirect the Fire packet (drop-compensated + lead) and claim Hit after flight; bows bend shared.HeldViewCFrame.")
+	makeToggle(aimbot, "Bullet Manipulation", "sa_manip")
+	makeSlider(aimbot, "Manipulation dist", "sa_manip_dist", 5, 100, 5, "m")
+	makeSlider(aimbot, "Manipulation parts", "sa_manip_maxparts", 1, 10, 1, "")
+	makeLabel(aimbot, "Bow & lead arc only works in Snap on shot mode — in Silent aim mode it stays off. Guns redirect the Fire packet (drop-compensated + lead) and claim Hit after flight; bows bend shared.HeldViewCFrame. Bullet Manipulation: covered target in range — the client bullet raycast is pushed through the blocking wall parts (CanQuery off for one frame) and the camera snaps at the target only between the gun lift and restore. Client-side only — a server LOS check can still reject the shot.")
 
 	local triggerbot = makeSection(colL, "Triggerbot")
 	makeToggle(triggerbot, "Enabled", "tb_enabled")
@@ -10422,6 +10431,124 @@ pcall(installBowHeldView)
 			clicking = false
 		end })
 	end
+	-- ── BULLET MANIPULATION (CanQuery wall penetration) — guns only ────────
+	-- Port of the manip-v2 module. Per frame, windowing the game's gun STEP:
+	--   priority 102: locked + covered + within Manipulation dist -> disable
+	--     CanQuery on the blocking parts between camera and target (up to
+	--     sa_manip_maxparts), then snap the camera at the target point.
+	--   priority 104: restore the camera CFrame and all CanQuery flags.
+	-- The gun's own client raycast (running between 102 and 104) then passes
+	-- through the disabled parts and hits the target. The camera restores
+	-- before the frame renders, so the snap is never visible. CanQuery is
+	-- client-side only — a server LOS check will still reject the damage.
+	do
+		local manipParams = nil
+		pcall(function()
+			local p = RaycastParams.new()
+			p.FilterType = Enum.RaycastFilterType.Exclude
+			p.IgnoreWater = true
+			manipParams = p
+		end)
+		local manipDisabled = {} -- { { part = BasePart, original = bool }, ... }
+		local manipCamera, manipSnapCF = nil, nil
+
+		local function manipIsCharacterPart(inst)
+			local ancestor = inst and inst.Parent
+			local hops = 0
+			while ancestor and hops < 12 do
+				hops = hops + 1
+				local ok, has = pcall(function()
+					return ancestor:FindFirstChildOfClass("Humanoid") ~= nil
+				end)
+				if ok and has then return true end
+				ancestor = ancestor.Parent
+			end
+			return false
+		end
+
+		local function manipRestore()
+			for i = #manipDisabled, 1, -1 do
+				local entry = manipDisabled[i]
+				pcall(function() entry.part.CanQuery = entry.original end)
+				manipDisabled[i] = nil
+			end
+			if manipCamera and manipSnapCF then
+				pcall(function() manipCamera.CFrame = manipSnapCF end)
+			end
+			manipCamera, manipSnapCF = nil, nil
+		end
+
+		local function manipClearPath(origin, targetPos, targetModel)
+			if not manipParams then return false end
+			local maxParts = tonumber(Flags.sa_manip_maxparts) or 3
+			local filt = { lp.Character }
+			if targetModel then filt[#filt + 1] = targetModel end
+			pcall(function() manipParams.FilterDescendantsInstances = filt end)
+			local dir = targetPos - origin
+			local count = 0
+			for _ = 1, maxParts + 2 do
+				if count >= maxParts then return false end
+				local result
+				local ok = pcall(function() result = workspace:Raycast(origin, dir, manipParams) end)
+				if not ok then return false end
+				if result == nil then return true end -- clear LOS after disabling
+				local inst = result.Instance
+				if not inst then return false end
+				local okA, isBase = pcall(function() return inst:IsA("BasePart") end)
+				if not (okA and isBase) then return false end
+				local okT, isTerr = pcall(function() return inst:IsA("Terrain") end)
+				if okT and isTerr then return false end
+				if manipIsCharacterPart(inst) then return false end
+				manipDisabled[#manipDisabled + 1] = { part = inst, original = inst.CanQuery }
+				pcall(function() inst.CanQuery = false end)
+				count = count + 1
+			end
+			return false
+		end
+
+		local function manipSnap()
+			if not (saActive and Flags.sa_enabled and Flags.sa_manip) then return end
+			local tool = lp.Character and lp.Character:FindFirstChildOfClass("Tool")
+			if not tool or tool:GetAttribute("GunId") == nil then return end
+			local tgt = _saTarget
+			if not (tgt and tgt.part and tgt.part.Parent) then return end
+			local cam = workspace and workspace.CurrentCamera
+			if not cam then return end
+			local point = tgt.point or tgt.part.Position
+			local origin = cam.CFrame.Position
+			local maxDist = tonumber(Flags.sa_manip_dist) or 30
+			if (point - origin).Magnitude > maxDist then return end
+			if rayClear(origin, point, tgt.model) then return end -- uncovered: nothing to penetrate
+			if manipClearPath(origin, point, tgt.model) then
+				manipCamera = cam
+				manipSnapCF = cam.CFrame
+				pcall(function() cam.CFrame = CFrame.lookAt(origin, point) end)
+			else
+				manipRestore() -- terrain/character blocker: undo whatever we disabled
+			end
+		end
+
+		local SNAP_BIND, RESTORE_BIND = "HanamiSAManipSnap", "HanamiSAManipRestore"
+		local bound = false
+		if type(RunService.BindToRenderStep) == "function" then
+			local ok1 = pcall(function() RunService:BindToRenderStep(SNAP_BIND, 102, manipSnap) end)
+			local ok2 = pcall(function() RunService:BindToRenderStep(RESTORE_BIND, 104, manipRestore) end)
+			bound = ok1 and ok2
+		end
+		if not bound then
+			trackConnection(RunService.RenderStepped:Connect(function()
+				manipSnap()
+				manipRestore()
+			end))
+		else
+			trackConnection({ Disconnect = function()
+				pcall(function() RunService:UnbindFromRenderStep(SNAP_BIND) end)
+				pcall(function() RunService:UnbindFromRenderStep(RESTORE_BIND) end)
+				manipRestore()
+			end })
+		end
+	end
+
 	trackConnection({ Disconnect = function()
 		-- make the whole aim path inert: hooks stay installed but no-op, so a
 		-- re-executed copy of the menu can't double-redirect packets
