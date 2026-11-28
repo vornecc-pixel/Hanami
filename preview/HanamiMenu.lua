@@ -498,6 +498,14 @@ local DEFAULTS = {
 	tb_npc = true,
 	tb_visible = true,
 	tb_skip_holding = true,
+	smart_tb_enabled = false,
+	-- Ragebot: no FOV / angular gate, works even from behind; auto-enables the
+	-- silent-aim bundle for the active mode + every gun mod + full RPM
+	ragebot_enabled = false,
+	-- Range HUD: OUT OF RANGE / IN RANGE AGAIN strip (tracks the SA lock vs the gun's Range attribute)
+	range_hud = true,
+	-- Shoot while running: pins FirearmsClient sprint blend below the 0.5 shot-gate
+	shoot_while_running = false,
 	-- Arsenal: viewmodel chams (Sci-Fi materials, hands/gun independent)
 	vm_hand_chams = false,
 	vm_gun_chams = false,
@@ -5608,6 +5616,21 @@ do
 				end
 				-- 3) no evidence — honest fallback, never a guess
 				partName = partName or "BODY"
+				-- Smart Triggerbot learner: remember what a confirmed hit does
+				-- with the equipped gun (head vs body bucket). Live health reads
+				-- then drive the bullets-to-kill readout with no static table.
+				pcall(function()
+					local tNow = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
+					local gname = tNow and tNow.Name
+					if gname and dmg and dmg > 0 then
+						Hanami._dmgLearn = Hanami._dmgLearn or {}
+						local e = Hanami._dmgLearn[gname]
+						if not e then e = {}; Hanami._dmgLearn[gname] = e end
+						if partName == "Head" then e.head = dmg else e.body = dmg end
+						e.last = os.clock()
+						Hanami._lastHitConfirmedAt = os.clock()
+					end
+				end)
 				fireHitMarker(tostring(model.Name), partName, dmg)
 			end)
 			watchedHum[h].conn = conn
@@ -5688,10 +5711,14 @@ UI.TIPS = {
 	sa_snapline = "Draws a line from your crosshair to the locked target — green when clear, red when covered.",
 	sa_cross = "Draws a small cross on the locked target — green when clear, red when covered.",
 	sa_max_dist = "Maximum lock distance in meters. 0 = unlimited.",
-	tb_enabled = "Triggerbot: fires when the silent-aim lock sits inside your FOV and is visible. Uses the gun's RPM attribute (or Rapid Fire RPM when that's on).",
+	tb_enabled = "Triggerbot: fires when the silent-aim lock sits inside your FOV and is visible. Uses the gun's RPM attribute (or Rapid Fire RPM when that's on). Inert while the menu is open.",
 	tb_npc = "Triggerbot also fires on Sleepers, Scientists, Animals and range dummies.",
 	tb_visible = "Hold fire while the snapline is red (covered). Turn off to ignore cover.",
 	tb_skip_holding = "Don't fire while your real left mouse button is held down.",
+	smart_tb_enabled = "Smart Triggerbot: the triggerbot spends exactly as many shots as it takes to kill with the equipped gun (learned from your own confirmed hits; falls back to the tool's Damage attribute). A live readout shows how many bullets still need to land. Counts every shot fired; resets on target change or 1.25 s of silence.",
+	ragebot_enabled = "Ragebot: no FOV limit at all — nearest living enemy wins, even behind you (the claim uses the part's real position, not your camera). Turning this ON auto-enables every Silent Aim toggle (bow bundle only in Snap on shot mode), every gun mod and full RPM (1200).",
+	range_hud = "Shows OUT OF RANGE (red) under the crosshair when your Silent Aim lock is beyond the equipped gun's Range attribute, and IN RANGE AGAIN (green) for 1.5 s when it comes back. Hidden when there is no lock or the gun has no Range attribute.",
+	shoot_while_running = "Lets you fire while sprinting: the character's Sprinting attribute makes the sprint blend in FirearmsClient rise toward 1, and at 0.5+ the game cancels the pending click and skips tryShoot(). This pins the blend to 0 every frame — the sprint gate never trips and the gun stays raised.",
 	vm_hand_chams = "Applies the Sci-Fi material to your first-person hand viewmodel.",
 	vm_gun_chams = "Applies the Sci-Fi material to your gun viewmodel (and your held tool in third person).",
 	vm_hand_material = "Sci-Fi material for your hands (17 materials, e.g. ForceField = animated energy shield).",
@@ -6031,7 +6058,13 @@ Hanami._Sections = (function()
 	end
 
 	local function persistHost(rec)
-		local ordered = orderedSectionsForHost(rec)
+		-- Persist the CURRENT LayoutOrder of the sections — the old version
+		-- re-derived the order from the stale saved flag, so a fresh drag was
+		-- written back as the OLD order and the next setFlag (any toggle click)
+		-- snapped the section right back to where it was placed.
+		local ordered = {}
+		for _, s in ipairs(rec.sections) do ordered[#ordered + 1] = s end
+		table.sort(ordered, function(a, b) return (a.outline.LayoutOrder or 0) < (b.outline.LayoutOrder or 0) end)
 		if type(Flags.section_order) ~= "table" then
 			Flags.section_order = {}
 		end
@@ -6111,6 +6144,9 @@ Hanami._Sections = (function()
 			s.outline.LayoutOrder = i
 		end
 		d.dropIndex = idx
+		-- write-through: the saved order tracks the visual layout on every
+		-- reseat, so no sync/config pass can ever resurrect a stale position
+		pcall(persistHost, target)
 	end
 
 	-- detach from its host and float it over the GUI (used when the page is
@@ -7084,6 +7120,7 @@ do
 
 	local aimbot = makeSection(colL, "Silent Aim")
 	makeToggle(aimbot, "Enabled", "sa_enabled")
+	makeToggle(aimbot, "Ragebot (no FOV)", "ragebot_enabled")
 	makeDropdown(aimbot, "Mode", "sa_mode", { "Silent aim", "Snap on shot" })
 	makeSlider(aimbot, "FOV radius", "sa_fov", 10, 500, 1, "px")
 	makeDropdown(aimbot, "Aim bone", "sa_bone", { "Head", "Torso / HRP", "Closest" })
@@ -7104,7 +7141,12 @@ do
 	makeToggle(triggerbot, "Target NPCs", "tb_npc")
 	makeToggle(triggerbot, "Visible only (snapline)", "tb_visible")
 	makeToggle(triggerbot, "Skip while holding M1", "tb_skip_holding")
-	makeLabel(triggerbot, "Fires on its own when the Silent Aim lock (or an in-FOV target) is visible — reuses Silent Aim's FOV, so the green snapline means \"it will fire\". Cadence follows the gun's RPM, or Rapid Fire RPM.")
+	makeToggle(triggerbot, "Smart Triggerbot", "smart_tb_enabled")
+	makeLabel(triggerbot, "Fires on its own when the Silent Aim lock (or an in-FOV target) is visible — reuses Silent Aim's FOV, so the green snapline means \"it will fire\". Cadence follows the gun's RPM, or Rapid Fire RPM. Never fires while the menu is open. Smart Triggerbot survives Enabled being off, spends exactly as many shots as the equipped gun needs to kill (learned from your own confirmed hits, falls back to the tool's Damage attribute) and shows the count under the crosshair.")
+
+	local aimHud = makeSection(colL, "Aim HUD")
+	makeToggle(aimHud, "Range HUD (OUT OF RANGE)", "range_hud")
+	makeLabel(aimHud, "Tracks your Silent Aim lock against the equipped gun's Range attribute — red OUT OF RANGE while the lock is beyond the gun's effective range, green IN RANGE AGAIN for 1.5 s when it comes back. Hidden with no lock.")
 
 	local HS_NAMES = { "Amongus", "Ara", "Cod", "Coin", "Csgo", "Fatality", "Gamesense", "Landing",
 		"Neverlose", "Noname", "Parry", "Rifk7", "Rust", "Snap", "Uwu" }
@@ -7138,6 +7180,8 @@ do
 	makeToggle(weaponMods, "Fast cycle", "wm_fastcycle")
 	makeToggle(weaponMods, "Range override", "wm_range")
 	makeToggle(weaponMods, "No spread (packet)", "pkt_nospread")
+	makeToggle(weaponMods, "Shoot while running", "shoot_while_running")
+	makeLabel(weaponMods, "Shoot while running: pins FirearmsClient's sprint blend to 0 below the 0.5 gate — the game never cancels your click and never skips tryShoot(), so the gun stays raised while you sprint.")
 
 	local killAura = makeSection(colR, "Kill Aura")
 	makeToggle(killAura, "Enabled", "ka_enabled")
@@ -11479,13 +11523,14 @@ end)()
 		local camera = ws.CurrentCamera
 		if not camera then return nil end
 		local crosshair = screenCenter()
+		local rage = Flags.ragebot_enabled == true
 		local fov = tonumber(Flags.sa_fov) or 90
 		local maxd = tonumber(Flags.sa_max_dist) or 0
 		local teamChk = Flags.sa_team_check
 		local bone = tostring(Flags.sa_bone or "Head")
 		local lchar = lp.Character
 		local lhrp = lchar and lchar:FindFirstChild("HumanoidRootPart")
-		local best, bestD = nil, fov
+		local best, bestD = nil, (rage and math.huge) or fov
 		-- belt and braces: nothing legit to shoot is within 1.5 studs of the camera
 		local function tooCloseToCamera(pos)
 			local cam = workspace and workspace.CurrentCamera
@@ -11518,8 +11563,27 @@ end)()
 				local okKind, isPart = pcall(function() return model:IsA("BasePart") end)
 				if okKind and isPart then part = model end
 			end
+			if not part and rage then
+				-- behind-you rage lock: the screen-space bone pick fails off-view;
+				-- aim at the root/head instead — the claim uses the part's real position
+				part = hrp or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+			end
 			if not part then return end
 			if tooCloseToCamera(part.Position) then return end
+			if rage then
+				-- ragebot: no FOV at all — nearest living enemy by world distance,
+				-- including targets the camera can't see
+				local anchor = lhrp
+				if not anchor then
+					local okC, cf = pcall(function() return camera.CFrame.Position end)
+					anchor = okC and cf or nil
+				end
+				if anchor then
+					local wd = (part.Position - anchor).Magnitude
+					if not bestD or wd < bestD then bestD = wd; best = { part = part, point = part.Position, model = model } end
+				end
+				return
+			end
 			local okSp, sp, on = pcall(function() return camera:WorldToViewportPoint(part.Position) end)
 			if okSp and on and sp.Z > 0 then
 				local d = (Vector2.new(sp.X, sp.Y) - crosshair).Magnitude
@@ -11674,6 +11738,28 @@ end)()
 			hideLineOverlays()
 			arcHide()
 		end
+	end)
+
+	-- Ragebot: one flip arms the whole bundle. Mode-aware: the bow bundle
+	-- only makes sense (and only exists) in Snap on shot mode.
+	local RAGE_SA_COMMON = { "sa_enabled", "sa_team_check", "sa_target_npc", "sa_show_fov", "sa_snapline", "sa_cross" }
+	local RAGE_SA_SNAP = { "sa_bow", "traj_arc", "sa_bow_instant" }
+	local RAGE_GUNS = { "wm_norecoil", "wm_nospread", "wm_nosway", "wm_instantads", "wm_autofire",
+		"wm_rapidfire", "wm_instantcharge", "wm_fastcycle", "wm_range", "pkt_nospread" }
+	local function applyRagebot()
+		local snap = tostring(Flags.sa_mode) == "Snap on shot"
+		for _, f in ipairs(RAGE_SA_COMMON) do pcall(setFlag, f, true) end
+		if snap then
+			for _, f in ipairs(RAGE_SA_SNAP) do pcall(setFlag, f, true) end
+		end
+		for _, f in ipairs(RAGE_GUNS) do pcall(setFlag, f, true) end
+		pcall(setFlag, "wm_rpm", 1200) -- full RPM
+		pcall(function()
+			Hanami.Notify("Ragebot", "ON — every Silent Aim toggle (" .. tostring(Flags.sa_mode) .. "), every gun mod, 1200 RPM. No FOV — hits from behind.", 4)
+		end)
+	end
+	Hanami.OnFlag("ragebot_enabled", function(v)
+		if v == true then pcall(applyRagebot) end
 	end)
 	local function placeArcSeg(f, ax, ay, bx, by, col)
 		local dx, dy = bx - ax, by - ay
@@ -12056,6 +12142,73 @@ pcall(installBowHeldView)
 			return old(self, ...)
 		end))
 	end
+	-- Smart Triggerbot: per-target shot budget for the equipped gun.
+	-- Every shot fired at the current target is counted against
+	-- ceil(health / learnedDamage); the triggerbot holds fire once the budget
+	-- is spent. Learned damage comes from the hit-watcher (confirmed health
+	-- drops, head/body bucket) and falls back to the tool's Damage attribute.
+	-- The counter resets on a target switch or after 1.25 s without firing.
+	local smartFor, smartSpent, smartLastShot, smartLastHealth = nil, 0, 0, nil
+	local hudTarget = nil -- last target the triggerbot saw (drives the HUD readout)
+	local function smartDamage(tool, isHead)
+		local name = tool and tool.Name
+		if name and Hanami._dmgLearn then
+			local e = Hanami._dmgLearn[name]
+			if e then
+				local v = isHead and (e.head or e.body) or (e.body or e.head)
+				if v and v > 0 then return v end
+			end
+		end
+		if tool then
+			local attr = (function()
+				local okA, a = pcall(function()
+					if isHead then
+						return tonumber(tool:GetAttribute("HeadshotDamage"))
+					end
+					return tonumber(tool:GetAttribute("Damage"))
+				end)
+				if not (okA and a and a > 0) and isHead then
+					local okB, b = pcall(function() return tonumber(tool:GetAttribute("Damage")) end)
+					return okB and b or nil
+				end
+				return okA and a or nil
+			end)()
+			if attr and attr > 0 then return attr end
+		end
+		return nil
+	end
+	local function smartAllowFire(tgt)
+		local mdl = tgt and tgt.model
+		local char = lp.Character
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		local hum = mdl and mdl:FindFirstChildOfClass("Humanoid")
+		if not (mdl and hum) then return true end
+		local h = tonumber(hum.Health)
+		if not h then return true end
+		if h <= 0 then return false end
+		local now = os.clock()
+		if smartFor ~= mdl or (smartLastShot > 0 and now - smartLastShot > 1.25) then
+			smartFor, smartSpent, smartLastHealth = mdl, 0, h
+		elseif smartLastHealth and h > smartLastHealth + 5 then
+			smartSpent = 0 -- health spiked (respawn / different unit): fresh budget
+			smartLastHealth = h
+		elseif smartLastHealth and h < smartLastHealth then
+			smartLastHealth = h
+		end
+		local isHead = false
+		pcall(function() isHead = tgt.part and tgt.part.Name == "Head" end)
+		local dmg = smartDamage(tool, isHead)
+		if not dmg then
+			return true -- unknown damage: normal triggerbot behaviour, HUD shows "DMG unknown"
+		end
+		local needed = math.ceil(h / dmg - 1e-9)
+		return smartSpent < needed
+	end
+	local function smartNoteShot()
+		smartSpent = smartSpent + 1
+		smartLastShot = os.clock()
+	end
+
 	-- ── TRIGGERBOT (input-level, guns + bows) — OVX port ──────────────────────
 	-- Fires the held gun/bow when a valid target sits inside the SA FOV and is
 	-- visible. With Silent Aim on it reuses SA's lock, so a green snapline means
@@ -12103,7 +12256,8 @@ pcall(installBowHeldView)
 				return saTgt
 			end
 			local crosshair = screenCenter()
-			local fov = tonumber(Flags.sa_fov) or 90
+			local rage = Flags.ragebot_enabled == true
+			local fov = (rage and math.huge) or tonumber(Flags.sa_fov) or 90
 			local maxd = tonumber(Flags.sa_max_dist) or 0
 			local bone = tostring(Flags.sa_bone or "Head")
 			local teamChk = Flags.sa_team_check
@@ -12126,13 +12280,22 @@ pcall(installBowHeldView)
 					local okKind, isPart = pcall(function() return model:IsA("BasePart") end)
 					if okKind and isPart then part = model end
 				end
+				if not part and rage then
+					part = hrp or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+				end
 				if not part then return end
-				local okSp, sp, on = pcall(function() return cam:WorldToViewportPoint(part.Position) end)
-				if not (okSp and on and sp.Z > 0) then return end
-				local d = (Vector2.new(sp.X, sp.Y) - crosshair).Magnitude
-				if d > bestD then return end
+				local dFromCam
+				if rage then
+					-- behind-you rage target: no usable projection off-view
+					dFromCam = lhrp and (part.Position - lhrp.Position).Magnitude or 0
+				else
+					local okSp, sp, on = pcall(function() return cam:WorldToViewportPoint(part.Position) end)
+					if not (okSp and on and sp.Z > 0) then return end
+					dFromCam = (Vector2.new(sp.X, sp.Y) - crosshair).Magnitude
+				end
+				if dFromCam > bestD then return end
 				if Flags.tb_visible ~= false and not rayClear(cam.CFrame.Position, part.Position, model) then return end
-				bestD, best = d, { part = part, point = part.Position, model = model }
+				bestD, best = dFromCam, { part = part, point = part.Position, model = model }
 			end
 			pcall(function()
 				for _, pl in ipairs(Players:GetPlayers()) do
@@ -12153,6 +12316,13 @@ pcall(installBowHeldView)
 			end
 			return best
 		end
+		-- our own menu holds the cursor: never fire while it's open —
+		-- the user is configuring, not fighting
+		local function tbMenuOpen()
+			local open = false
+			pcall(function() open = outline and outline.Visible == true end)
+			return open
+		end
 		-- OVX menu/game UI holds the cursor away from centre: never fire then
 		local function tbMenuUp()
 			local cam = workspace and workspace.CurrentCamera
@@ -12166,7 +12336,9 @@ pcall(installBowHeldView)
 			return dx * dx + dy * dy > 14400 -- 120 px
 		end
 		trackConnection(RunService.Heartbeat:Connect(function()
-			if not (hasInput and Flags.tb_enabled) then return end
+			local tbOn = Flags.tb_enabled or Flags.smart_tb_enabled
+			if not (hasInput and tbOn) then return end
+			if tbMenuOpen() then return end -- menu is open: triggerbot stays dead
 			if tbMenuUp() then return end
 			if canCheckActive and not isrbxactive() then return end
 			local char = lp.Character
@@ -12190,6 +12362,7 @@ pcall(installBowHeldView)
 			local now = os.clock()
 			if now - lastClick < interval then return end
 			local tgt = tbTargetVisible(char)
+			hudTarget = tgt
 			if not tgt then return end
 			local mdl = tgt.model or (tgt.part and tgt.part:FindFirstAncestorOfClass("Model"))
 			if not (mdl and mdl ~= char) then return end
@@ -12205,7 +12378,9 @@ pcall(installBowHeldView)
 			elseif Flags.tb_npc == false and not isDummyModel(mdl) then
 				return -- NPCs only when allowed; range dummies always count
 			end
+			if Flags.smart_tb_enabled and not smartAllowFire(tgt) then return end
 			lastClick = now
+			if Flags.smart_tb_enabled then smartNoteShot() end
 			-- bows need a real draw before release unless Instant Charge is on
 			local hold = math.min(0.05, interval * 0.5)
 			if isBow then hold = Flags.wm_instantcharge and 0.15 or 0.7 end
@@ -12216,6 +12391,119 @@ pcall(installBowHeldView)
 			clicking = false
 		end })
 	end
+	-- ── RANGE HUD: OUT OF RANGE / IN RANGE AGAIN ──────────────────────────
+	-- Tracks the Silent Aim lock against the equipped gun's Range attribute:
+	-- red OUT OF RANGE while the lock is beyond the gun's effective range,
+	-- green IN RANGE AGAIN for 1.5 s on re-entry. Hidden with no lock, with
+	-- the toggle off, or when the gun carries no usable Range attribute.
+	local rangeLabel = new("TextLabel", {
+		Parent = screenGui,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0.5, 28),
+		Size = UDim2.fromOffset(240, 17),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextSize = 12,
+		FontFace = pfont(Enum.FontWeight.Bold),
+		TextColor3 = Color3.fromRGB(236, 74, 64),
+		Visible = false,
+		ZIndex = 30,
+	})
+	-- ── SMART TRIGGERBOT readout: bullets still needed to kill ────────────
+	local smartLabel = new("TextLabel", {
+		Parent = screenGui,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0.5, 50),
+		Size = UDim2.fromOffset(300, 15),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextSize = 11,
+		FontFace = pfont(Enum.FontWeight.Regular),
+		TextColor3 = TEXT_DIM,
+		Visible = false,
+		ZIndex = 30,
+	})
+	local rangeWasOut = false
+	local inRangeFlashUntil = 0
+	trackConnection(RunService.Heartbeat:Connect(function()
+		-- ── range strip
+		do
+			if not Flags.range_hud then
+				if rangeLabel.Visible then rangeLabel.Visible = false end
+				rangeWasOut = false
+			else
+				local tgt = _saTarget
+				local part = tgt and tgt.part
+				local char = lp.Character
+				local tool = char and char:FindFirstChildOfClass("Tool")
+				local range = tool and tonumber(tool:GetAttribute("Range")) or nil
+				local anchorPart = char and char:FindFirstChild("HumanoidRootPart")
+				local dist = (part and part.Parent and anchorPart) and (part.Position - anchorPart.Position).Magnitude or nil
+				if not dist or not range or range <= 0 then
+					-- no lock / no range data: stay quiet
+					rangeLabel.Visible = false
+					rangeWasOut = false
+				elseif dist > range then
+					rangeWasOut = true
+					inRangeFlashUntil = 0
+					rangeLabel.Text = "OUT OF RANGE"
+					rangeLabel.TextColor3 = Color3.fromRGB(236, 74, 64)
+					rangeLabel.Visible = true
+				else
+					if rangeWasOut then
+						rangeWasOut = false
+						inRangeFlashUntil = os.clock() + 1.5
+					end
+					if os.clock() < inRangeFlashUntil then
+						rangeLabel.Text = "IN RANGE AGAIN"
+						rangeLabel.TextColor3 = Color3.fromRGB(96, 255, 96)
+						rangeLabel.Visible = true
+					else
+						rangeLabel.Visible = false
+					end
+				end
+			end
+		end
+		-- ── smart triggerbot strip
+		do
+			if not Flags.smart_tb_enabled then
+				if smartLabel.Visible then smartLabel.Visible = false end
+			else
+				local menuOpen = false
+				pcall(function() menuOpen = outline and outline.Visible == true end)
+				local tgt = hudTarget
+				local mdl = tgt and tgt.model
+				local hum = mdl and mdl:FindFirstChildOfClass("Humanoid")
+				local h = hum and tonumber(hum.Health)
+				if menuOpen or not mdl or not h or h <= 0 then
+					smartLabel.Visible = false
+				else
+					local char = lp.Character
+					local tool = char and char:FindFirstChildOfClass("Tool")
+					local gname = tool and tostring(tool.Name) or "GUN"
+					local isHead = false
+					pcall(function() isHead = tgt.part and tgt.part.Name == "Head" end)
+					local dmg = smartDamage(tool, isHead)
+					if dmg then
+						local spent = (smartFor == mdl and smartSpent) or 0
+						local needed = math.ceil(h / dmg - 1e-9)
+						local left = math.max(needed - spent, 0)
+						if left <= 0 then
+							smartLabel.Text = gname .. " · overkill stop — hold fire"
+							smartLabel.TextColor3 = Color3.fromRGB(240, 210, 70)
+						else
+							smartLabel.Text = gname .. " · " .. left .. (left == 1 and " shot" or " shots") .. " to kill"
+							smartLabel.TextColor3 = TEXT_DIM
+						end
+					else
+						smartLabel.Text = gname .. " · DMG unknown — land one hit"
+						smartLabel.TextColor3 = TEXT_DIM
+					end
+					smartLabel.Visible = true
+				end
+			end
+		end
+	end))
 	trackConnection({ Disconnect = function()
 		-- make the whole aim path inert: hooks stay installed but no-op, so a
 		-- re-executed copy of the menu can't double-redirect packets
@@ -12447,6 +12735,46 @@ end)()
 		end
 		for k in pairs(rangeOrig) do rangeOrig[k] = nil end
 	end })
+end)()
+
+-- ============================ SHOOT WHILE RUNNING ============================
+-- The character's Sprinting attribute drives FirearmsClient's sprint blend
+-- toward 1; at 0.5 or more the game cancels any pending click
+-- (pendingClick = false) and skips tryShoot(), and the gun drops into the
+-- sprint pose. This pins the blend below the gate every frame while enabled,
+-- so the gate never trips and the gun stays raised while you run.
+-- The FirearmsClient state table is located by filtergc on its own keys —
+-- no module path guessing, no hooks, nothing snapshotted (we just write 0).
+;(function()
+	if type(filtergc) ~= "function" then return end
+	local clientTable = nil
+	local scanAt = 0
+	local function findClientTable()
+		local now = os.clock()
+		if clientTable and now - scanAt < 5 then return clientTable end
+		scanAt = now
+		local ok, res = pcall(filtergc, "table", { Keys = { "pendingClick", "sprint" } }, false)
+		if ok and type(res) == "table" then
+			for _, t in ipairs(res) do
+				if type(t) == "table" then
+					local okPC, pc = pcall(function() return rawget(t, "pendingClick") end)
+					local okSP, sp = pcall(function() return tonumber(rawget(t, "sprint")) end)
+					if okPC and okSP and type(pc) == "boolean" and sp ~= nil then
+						clientTable = t
+						return clientTable
+					end
+				end
+			end
+		end
+		return clientTable
+	end
+	trackConnection(RunService.Heartbeat:Connect(function()
+		if not Flags.shoot_while_running then return end
+		local tbl = findClientTable()
+		if tbl then
+			pcall(function() tbl.sprint = 0 end)
+		end
+	end))
 end)()
 
 -- ============================ CLIENT LIGHTING (Fullbright / No fog) ============================
