@@ -493,6 +493,7 @@ local DEFAULTS = {
 	sa_bow_lead = 1,
 	sa_bow_instant = false,
 	sa_max_dist = 0,
+	ragebot = false,
 	-- Triggerbot (OVX port; reuses the silent-aim lock/FOV)
 	tb_enabled = false,
 	tb_npc = true,
@@ -690,6 +691,53 @@ local function setFlag(name, value, silent)
 	if not silent then
 		fireFlag(name, value)
 	end
+end
+
+-- ============ ragebot preset ============
+do
+-- One toggle that dials EVERYTHING to the max and remembers what it touched,
+-- so toggling it back off (or Disable All) restores the previous state.
+--   Silent aim:  sa_enabled + every SA toggle (FOV/snapline/cross/bow/traj/NPCs)
+--   Gun mods:    every wm_* toggle, wm_rpm at the 1200 cap, wm_range=100000,
+--                pkt_nospread
+--   Triggerbot:  enabled, NPCs on, cover ignored (tb_visible off), fires even
+--                while you hold M1 (tb_skip_holding off), and 0 ms cadence
+--                (the RPM interval is bypassed while ragebot is on)
+local rageSnapshot = nil
+local rageTouched = {
+	"sa_enabled", "sa_show_fov", "sa_snapline", "sa_cross",
+	"sa_target_npc", "sa_team_check", "sa_bow", "sa_bow_instant", "traj_arc",
+	"wm_norecoil", "wm_nospread", "wm_nosway", "wm_instantads",
+	"wm_autofire", "wm_rapidfire", "wm_fastcycle", "wm_instantcharge",
+	"wm_range", "pkt_nospread", "wm_rpm",
+	"tb_enabled", "tb_npc", "tb_visible", "tb_skip_holding",
+}
+local rageValues = {
+	sa_enabled = true, sa_show_fov = true, sa_snapline = true, sa_cross = true,
+	sa_target_npc = true, sa_team_check = true, sa_bow = true, sa_bow_instant = true,
+	traj_arc = true,
+	wm_norecoil = true, wm_nospread = true, wm_nosway = true, wm_instantads = true,
+	wm_autofire = true, wm_rapidfire = true, wm_fastcycle = true, wm_instantcharge = true,
+	wm_range = true, pkt_nospread = true, wm_rpm = 1200,
+	tb_enabled = true, tb_npc = true, tb_visible = false, tb_skip_holding = false,
+}
+local function applyRagebot(on)
+	if on then
+		if rageSnapshot then return end -- already raaged (config load fires this twice)
+		rageSnapshot = {}
+		for _, k in ipairs(rageTouched) do rageSnapshot[k] = Flags[k] end
+		for _, k in ipairs(rageTouched) do setFlag(k, rageValues[k], true) end
+		pcall(Hanami.Notify, "Ragebot", "All dialed in — silent aim, gun mods to the max, triggerbot at 0 ms.", 2.5)
+	else
+		if not rageSnapshot then return end
+		for _, k in ipairs(rageTouched) do setFlag(k, rageSnapshot[k], true) end
+		rageSnapshot = nil
+		pcall(Hanami.Notify, "Ragebot", "Restored your previous silent-aim / mod / triggerbot settings.", 2)
+	end
+end
+Hanami.OnFlag("ragebot", function(_, value)
+	applyRagebot(value and true or false)
+end)
 end
 
 -- ============ configs ============
@@ -4899,6 +4947,7 @@ UI.TIPS = {
 	sa_snapline = "Draws a line from your crosshair to the locked target — green when clear, red when covered.",
 	sa_cross = "Draws a small cross on the locked target — green when clear, red when covered.",
 	sa_max_dist = "Maximum lock distance in meters. 0 = unlimited.",
+	ragebot = "One toggle: turns silent aim, every gun mod (1200 RPM, range override, no sway/spread/kick) and the triggerbot (fires through cover, even while you hold M1, 0 ms delay) to the max. Turning it off restores your previous settings.",
 	tb_enabled = "Triggerbot: fires when the silent-aim lock sits inside your FOV and is visible. Uses the gun's RPM attribute (or Rapid Fire RPM when that's on).",
 	tb_npc = "Triggerbot also fires on Sleepers, Scientists, Animals and range dummies.",
 	tb_visible = "Hold fire while the snapline is red (covered). Turn off to ignore cover.",
@@ -5916,6 +5965,10 @@ do
 	local colL, colR = twoColumns(page)
 
 	makeWeaponSelector(colL)
+
+	local rage = makeSection(colL, "Ragebot")
+	makeToggle(rage, "Ragebot (everything max)", "ragebot", true)
+	makeLabel(rage, "One switch: silent aim on, every silent-aim toggle on, every gun mod to the max (1200 RPM, range override, no kick/spread/sway, instant ADS), triggerbot to the max with 0 ms delay (fires through cover and even while you hold M1). Turning it off restores your previous settings.")
 
 	local aimbot = makeSection(colL, "Silent Aim")
 	makeToggle(aimbot, "Enabled", "sa_enabled")
@@ -10486,6 +10539,7 @@ pcall(installBowHeldView)
 			local rpm = tonumber(tool:GetAttribute("RPM")) or (isBow and 120 or 250)
 			if Flags.wm_rapidfire then rpm = tonumber(Flags.wm_rpm) or 600 end
 			local interval = 60 / math.max(rpm, 1)
+			if Flags.ragebot then interval = 0 end -- ragebot: literal 0 ms cadence
 			local now = os.clock()
 			if now - lastClick < interval then return end
 			local tgt = tbTargetVisible(char)
