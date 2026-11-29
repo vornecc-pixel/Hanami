@@ -115,6 +115,95 @@ const Core = (() => {
     return lines.join('\n');
   };
 
+  // ---------- encrypted Lua obfuscator: whole-source cipher + mini-VM, per-build random ----------
+  const rid = () => {
+    const bytes = new Uint8Array(3);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (let i = 0; i < 3; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return 'qv' + Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+  };
+  const uniq = () => { const s2 = rid(); return s2; };
+
+  /**
+   * emitEncryptedLua(sourceBytes, opts):
+   * whole source -> reversed bytes -> +KEY mod 256 -> hex payload, wrapped in a
+   * per-build polymorphic mini-VM that decrypts, optionally integrity-checks the
+   * plaintext, and loadstring()s it. Returns the .enc.lua text.
+   */
+  function emitEncryptedLua(sourceText, opts) {
+    opts = opts || {};
+    const integrity = opts.integrity !== false;
+    const bytes = utf8ToBytes(sourceText);
+    const KEY = 1 + rndInt(255);
+    const rev = bytes.slice().reverse();
+    let hex = '';
+    for (const b of rev) hex += hex2(encOff(b, KEY));
+
+    let CHECK = 0;
+    if (integrity) for (const b of bytes) CHECK = (CHECK + b) % 16777259;
+
+    const ids = [];
+    while (ids.length < 6) { const id = 1 + (rndInt(224) + 1); if (!ids.includes(id)) ids.push(id); }
+    const [idEmit, idKey, idCheck, idLoad, idNop] = ids;
+    const ident = {
+      stack: uniq(), handlers: uniq(), prog: uniq(), pc: uniq(),
+      payload: uniq(), opA: uniq(), opB: uniq(), opC: uniq(), opD: uniq(),
+    };
+    const L = [];
+    L.push('-- OV-X encrypted build (generated client-side by the OV-X Encrypted Lua Obfuscator)');
+    L.push('(function()');
+    L.push('\t-- channel constants (shuffled per build)');
+    L.push('\tlocal ' + ident.opA + ', ' + ident.opB + ', ' + ident.opC + ', ' + ident.opD + ' = ' + idKey + ', ' + 16777259 + ', ' + CHECK + ', ' + KEY);
+    // payload, chunked so the parser is happy on big files
+    L.push('\tlocal ' + ident.payload + ' = "' + hex.slice(0, 65536) + '"');
+    for (let off = 65536; off < hex.length; off += 65536) {
+      L.push('\t\t.. "' + hex.slice(off, off + 65536) + '"');
+    }
+    L.push('\tlocal ' + ident.stack + ' = {}');
+    L.push('\tlocal ' + ident.handlers + ' = {}');
+    // decoy dispatch entries — never referenced by the program
+    const decoyIds = [];
+    while (decoyIds.length < 4) { const id = 100 + (rndInt(155) + 1); if (!ids.includes(id) && !decoyIds.includes(id)) decoyIds.push(id); }
+    for (const d of decoyIds) {
+      const dvar = uniq();
+      L.push('\t' + ident.handlers + '[' + d + '] = function(' + uniq() + ') local ' + dvar + ' = ' + (rndInt(999) + 1) + ' ' + dvar + ' = (' + dvar + ' * ' + (rndInt(97) + 3) + ') % ' + ident.opB + ' return ' + dvar + ' end -- decoy');
+    }
+    // real handlers
+    L.push('\t' + ident.handlers + '[' + idEmit + '] = function(' + ident.opD + ')');
+    L.push('\t\tfor i = 1, #' + ident.payload + ', 2 do ' + ident.stack + '[#' + ident.stack + ' + 1] = string.char((tonumber(' + ident.payload + ':sub(i, i + 1), 16) - ' + ident.opD + ') % 256) end');
+    L.push('\tend');
+    L.push('\t' + ident.handlers + '[' + idKey + '] = function(' + uniq() + ')');
+    L.push('\t\tlocal r = {} for i = #' + ident.stack + ', 1, -1 do r[#r + 1] = ' + ident.stack + '[i] end');
+    L.push('\t\t' + ident.stack + ' = r');
+    L.push('\tend');
+    if (integrity) {
+      L.push('\t' + ident.handlers + '[' + idCheck + '] = function(' + uniq() + ')');
+      L.push('\t\tlocal t = table.concat(' + ident.stack + ') local h = 0');
+      L.push('\t\tfor i = 1, #t do h = (h + t:byte(i)) % ' + ident.opB + ' end');
+      L.push('\t\tif h ~= ' + CHECK + ' then error("integrity fault", 0) end');
+      L.push('\tend');
+    } else {
+      L.push('\t' + ident.handlers + '[' + idCheck + '] = function(' + uniq() + ') end -- no-op check');
+    }
+    L.push('\t' + ident.handlers + '[' + idLoad + '] = function(' + uniq() + ')');
+    L.push('\t\tloadstring(table.concat(' + ident.stack + '))()');
+    L.push('\tend');
+    L.push('\t' + ident.handlers + '[' + idNop + '] = function(' + uniq() + ') end -- trap');
+    // bytecode program: emit, NOP decoys, reverse, check, load
+    const prog = [idEmit, KEY, idNop, rndInt(256), idNop, rndInt(256), idKey, 0, idCheck, 0, idNop, rndInt(256), idLoad, 0];
+    L.push('\tlocal ' + ident.prog + ' = { ' + prog.join(', ') + ' }');
+    L.push('\tlocal ' + ident.pc + ' = 1');
+    L.push('\twhile ' + ident.pc + ' <= #' + ident.prog + ' do');
+    L.push('\t\tlocal op = ' + ident.prog + '[' + ident.pc + ']');
+    L.push('\t\tlocal arg = ' + ident.prog + '[' + ident.pc + ' + 1]');
+    L.push('\t\tlocal h = ' + ident.handlers + '[op]');
+    L.push('\t\tif h then h(arg) end');
+    L.push('\t\t' + ident.pc + ' = ' + ident.pc + ' + 2');
+    L.push('\tend');
+    L.push('end)()');
+    return L.join('\n') + '\n';
+  }
+
   const MODES = [
     { id: 'decimal', label: 'Decimal escapes', gen: genDecimal },
     { id: 'decimal', label: 'Decimal escapes', gen: genDecimal },
@@ -164,7 +253,7 @@ const Core = (() => {
 
   return {
     extractUrl, buildVariant, utf8ToBytes, encOff, decOff, hex2,
-    MODES, junkIdent, escapeLuaStr, splitTokens,
+    MODES, junkIdent, escapeLuaStr, splitTokens, emitEncryptedLua,
   };
 })();
 
@@ -267,4 +356,58 @@ if (typeof document !== 'undefined') {
   if (!input.value) {
     input.value = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/vornecc-pixel/Hanami/b0869ca437b8b632a18e88ffc80276fee3605225/preview/HanamiMenu.obf.lua"))()';
   }
+}
+
+/* ================= Encrypted Lua tab (browser only) ================= */
+if (typeof document !== 'undefined') {
+  const $2 = (id) => document.getElementById(id);
+  const luaInput = $2('luaInput');
+  const luaOutput = $2('luaOutput');
+  const luaStatus = $2('luaStatus');
+  const luaEncrypt = $2('luaEncrypt');
+  const luaClear = $2('luaClear');
+  const luaCopy = $2('luaCopy');
+  const luaDownload = $2('luaDownload');
+  const luaIntegrity = $2('luaIntegrity');
+  const luaStats = $2('luaStats');
+
+  const luaFlash = (msg) => {
+    luaStatus.textContent = msg;
+    luaStatus.classList.add('show');
+    setTimeout(() => luaStatus.classList.remove('show'), 2200);
+  };
+
+  luaEncrypt.addEventListener('click', () => {
+    const src = luaInput.value || '';
+    if (!src.trim()) { luaFlash('Paste some Lua source first'); return; }
+    if (src.length > 3 * 1024 * 1024) { luaFlash('Source too large for the browser path (max ~3 MB)'); return; }
+    const out = Core.emitEncryptedLua(src, { integrity: luaIntegrity.checked });
+    luaOutput.value = out;
+    luaStats.textContent = 'input ' + (src.length / 1024).toFixed(1) + ' KB → encrypted ' + (out.length / 1024).toFixed(1) + ' KB · per-build random key/opcodes · ' + (luaIntegrity.checked ? 'integrity check ON' : 'integrity check OFF');
+    luaFlash('Encrypted — fresh key + opcode table each run');
+  });
+  luaClear.addEventListener('click', () => { luaInput.value = ''; luaOutput.value = ''; luaStats.textContent = ''; luaInput.focus(); });
+  luaCopy.addEventListener('click', async () => {
+    if (!luaOutput.value) { luaFlash('Nothing to copy yet'); return; }
+    try { await navigator.clipboard.writeText(luaOutput.value); luaFlash('Encrypted source copied'); }
+    catch { luaOutput.select(); document.execCommand('copy'); luaFlash('Encrypted source copied'); }
+  });
+  luaDownload.addEventListener('click', () => {
+    if (!luaOutput.value) { luaFlash('Encrypt something first'); return; }
+    const blob = new Blob([luaOutput.value], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'encrypted.lua';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  // ---------- tab switching ----------
+  const tabs = document.querySelectorAll('.tab');
+  const showTab = (name) => {
+    tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+    document.querySelectorAll('.tool').forEach(el => el.classList.toggle('hidden', el.dataset.tool !== name));
+  };
+  tabs.forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
+  showTab('loadstring');
 }

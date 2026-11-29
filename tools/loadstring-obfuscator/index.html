@@ -13,14 +13,19 @@
   <div class="brand">
     <div class="logo">OV</div>
     <div>
-      <div class="title">OV-X <span>//</span> Loadstring Obfuscator</div>
-      <div class="tagline">our own in-house loadstring encoder — no servers, no uploads, everything runs in this page</div>
+      <div class="title">OV-X <span>//</span> Encrypted Obfuscator</div>
+      <div class="tagline">our own in-house encrypted builds — loadstring encoder + full-source encryptor · 100% client-side</div>
     </div>
   </div>
-  <div class="ver">v1.1 · Hanami tools · VM layer</div>
+  <div class="ver">v1.2 · Hanami tools · VM layer</div>
 </header>
 
-<main class="layout">
+<nav class="tabs" aria-label="tools">
+  <button class="tab active" data-tab="loadstring">🔐 Loadstring Obfuscator</button>
+  <button class="tab" data-tab="lua">🛡️ Encrypted Lua Obfuscator</button>
+</nav>
+
+<main class="layout tool" data-tool="loadstring">
   <!-- ============ INPUT ============ -->
   <section class="panel input-panel">
     <div class="panel-head"><span class="step">01</span><h2>Input</h2></div>
@@ -78,6 +83,38 @@
     <div id="outputs" class="outputs">
       <div class="empty-state">Nothing generated yet.<br/>Paste a loadstring on the left, hit <strong>Obfuscate</strong>.</div>
     </div>
+  </section>
+</main>
+
+<main class="layout tool hidden" data-tool="lua">
+  <section class="panel input-panel">
+    <div class="panel-head"><span class="step">01</span><h2>Lua source</h2></div>
+    <label class="field-label" for="luaInput">Paste <em>any</em> Lua source (script, module, exploit…)</label>
+    <textarea id="luaInput" spellcheck="false" placeholder="-- paste your full Lua file here; it will be encrypted client-side and shipped as a self-decrypting .enc.lua" style="min-height: 260px"></textarea>
+    <div class="checks">
+      <label class="check"><input type="checkbox" id="luaIntegrity" checked /> <span>Integrity checksum — output aborts with <code>integrity fault</code> if a single bit is patched</span></label>
+    </div>
+    <div class="actions">
+      <button id="luaEncrypt" class="btn primary">Encrypt</button>
+      <button id="luaClear" class="btn ghost">Clear</button>
+    </div>
+    <div class="hint">
+      Same architecture as the encrypted Hanami build: payload reversed + per-build random key, walked by a
+      polymorphic mini-VM (shuffled opcode IDs, decoy dispatch entries) with an anti-patch checksum.
+      Output is a standalone <code>.enc.lua</code> you can loadstring or drop into your executor.<br/>
+      Honest ceiling: the VM calls <code>loadstring</code> at runtime, so an executor hooking it sees the decrypted source — a true bytecode compiler would be needed to close that.
+    </div>
+  </section>
+  <section class="panel output-panel">
+    <div class="panel-head"><span class="step">02</span><h2>Encrypted output</h2>
+      <div class="right" style="display:flex;gap:8px">
+        <button id="luaCopy" class="btn small ghost">Copy</button>
+        <button id="luaDownload" class="btn small">Download .lua</button>
+      </div>
+    </div>
+    <textarea id="luaOutput" class="out-area enc-out" spellcheck="false" readonly placeholder="Your fully encrypted source will appear here — fresh key and opcode table on every run."></textarea>
+    <div id="luaStats" class="lua-stats"></div>
+    <div id="luaStatus" class="lua-status" role="status" aria-live="polite"></div>
   </section>
 </main>
 
