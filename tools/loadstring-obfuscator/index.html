@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OV-X // Loadstring Obfuscator</title>
+<meta name="description" content="Our own loadstring obfuscator — decimal/hex/offset-cipher/reverse/char-code encodings, string splitting, junk decorations, all client-side." />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>🥷</text></svg>" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">OV</div>
+    <div>
+      <div class="title">OV-X <span>//</span> Loadstring Obfuscator</div>
+      <div class="tagline">our own in-house loadstring encoder — no servers, no uploads, everything runs in this page</div>
+    </div>
+  </div>
+  <div class="ver">v1.0 · Hanami tools</div>
+</header>
+
+<main class="layout">
+  <!-- ============ INPUT ============ -->
+  <section class="panel input-panel">
+    <div class="panel-head"><span class="step">01</span><h2>Input</h2></div>
+    <label class="field-label" for="input">Paste your loadstring <em>or a raw URL</em></label>
+    <textarea id="input" spellcheck="false" placeholder='loadstring(game:HttpGet("https://raw.githubusercontent.com/..."))()'></textarea>
+    <div class="field-row">
+      <label class="field-label small" for="encoding">Encoding</label>
+      <select id="encoding">
+        <option value="surprise">🎲 Surprise mix (random per variant)</option>
+        <option value="decimal">Decimal escapes</option>
+        <option value="hex">Hex + inline decoder</option>
+        <option value="offset">Offset cipher (mod-256 shuffle)</option>
+        <option value="reverse">Reversed string</option>
+        <option value="chars">Char-code list</option>
+        <option value="plain">Plain split (no encoding)</option>
+      </select>
+    </div>
+    <div class="field-row">
+      <label class="field-label small" for="chunking">String splitting</label>
+      <select id="chunking">
+        <option value="0">None</option>
+        <option value="1" selected>Shred — 1 token per piece</option>
+        <option value="3">3 tokens per piece</option>
+        <option value="8">8 tokens per piece</option>
+        <option value="24">24 tokens per piece</option>
+      </select>
+    </div>
+    <div class="checks">
+      <label class="check"><input type="checkbox" id="iife" checked /> <span>Wrap in <code>(function() … end)()</code> with junk locals + comment</span></label>
+      <label class="check"><input type="checkbox" id="junk" checked /> <span>Junk comment line (<code>-- integrity anchor</code> …)</span></label>
+    </div>
+    <div class="field-row">
+      <label class="field-label small" for="count">Variants</label>
+      <select id="count">
+        <option value="1">1</option>
+        <option value="3">3</option>
+        <option value="5" selected>5</option>
+      </select>
+    </div>
+    <div class="actions">
+      <button id="generate" class="btn primary">Obfuscate</button>
+      <button id="clearBtn" class="btn ghost">Clear</button>
+    </div>
+    <div class="hint">Output is plain-Lua copies you can paste anywhere. Nothing leaves this page — the encoding happens in your browser.</div>
+  </section>
+
+  <!-- ============ OUTPUT ============ -->
+  <section class="panel output-panel">
+    <div class="panel-head"><span class="step">02</span><h2>Output</h2>
+      <button id="copyAll" class="btn small ghost right">Copy all</button>
+    </div>
+    <div id="outputs" class="outputs">
+      <div class="empty-state">Nothing generated yet.<br/>Paste a loadstring on the left, hit <strong>Obfuscate</strong>.</div>
+    </div>
+  </section>
+</main>
+
+<div id="status" role="status" aria-live="polite"></div>
+
+<footer class="footer">
+  <strong>Honest limits.</strong> Obfuscation hides strings from casual reading — it does not make the payload invisible or undetectable.
+  The network request to the host stays visible, the decoder ships inside the output, and anyone with an afternoon can reverse it.
+  This is a theft-speed-bump and signature-noise tool, not a cloak. Keep treating the repo as public.
+  <span class="sep">·</span> Companion to <code>tools/obfuscate.cjs</code> (full source obfuscator for the menu itself).
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
