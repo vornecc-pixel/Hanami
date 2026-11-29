@@ -17,7 +17,7 @@
       <div class="tagline">our own in-house loadstring encoder — no servers, no uploads, everything runs in this page</div>
     </div>
   </div>
-  <div class="ver">v1.0 · Hanami tools</div>
+  <div class="ver">v1.1 · Hanami tools · VM layer</div>
 </header>
 
 <main class="layout">
@@ -30,6 +30,8 @@
       <label class="field-label small" for="encoding">Encoding</label>
       <select id="encoding">
         <option value="surprise">🎲 Surprise mix (random per variant)</option>
+        <option value="surprise++">☢️ Paranoia++ — Custom VM + opaque predicates + junk</option>
+        <option value="vm">🛰️ Custom VM — bytecodes + shuffled opcode IDs</option>
         <option value="decimal">Decimal escapes</option>
         <option value="hex">Hex + inline decoder</option>
         <option value="offset">Offset cipher (mod-256 shuffle)</option>
@@ -51,6 +53,7 @@
     <div class="checks">
       <label class="check"><input type="checkbox" id="iife" checked /> <span>Wrap in <code>(function() … end)()</code> with junk locals + comment</span></label>
       <label class="check"><input type="checkbox" id="junk" checked /> <span>Junk comment line (<code>-- integrity anchor</code> …)</span></label>
+      <label class="check"><input type="checkbox" id="opaque" checked /> <span>Opaque predicate — dead <code>if _VERSION == "Lua 6.0"</code> branch (IEC opaque code, always false)</span></label>
     </div>
     <div class="field-row">
       <label class="field-label small" for="count">Variants</label>
@@ -83,7 +86,8 @@
 <footer class="footer">
   <strong>Honest limits.</strong> Obfuscation hides strings from casual reading — it does not make the payload invisible or undetectable.
   The network request to the host stays visible, the decoder ships inside the output, and anyone with an afternoon can reverse it.
-  This is a theft-speed-bump and signature-noise tool, not a cloak. Keep treating the repo as public.
+  Even the Custom VM layer only forces <em>dynamic analysis</em> — an analyst (or analyzer) that runs the code recovers the string.
+  No obfuscation is AI-proof; this tier breaks pattern-matching and raises the cost, nothing more. Keep treating the repo as public.
   <span class="sep">·</span> Companion to <code>tools/obfuscate.cjs</code> (full source obfuscator for the menu itself).
 </footer>
 

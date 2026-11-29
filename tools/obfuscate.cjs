@@ -35,9 +35,11 @@ catch (e) {
 }
 
 // ---- startup self-test of the mod-256 codec (JS encode vs Lua floor-mod decode) ----
+const crypto0 = require('crypto');
+const TESTKEY = 1 + (crypto0.randomBytes(2).readUInt16BE(0) % 255);
 for (let b = 0; b < 256; b++) {
-  const enc = ((b + 137) % 256 + 256) % 256;
-  const dec = ((enc - 137) % 256 + 256) % 256; // JS-side floor mod
+  const enc = ((b + TESTKEY) % 256 + 256) % 256;
+  const dec = ((enc - TESTKEY) % 256 + 256) % 256; // JS-side floor mod
   if (dec !== b) { console.error('codec self-test failed for byte', b); process.exit(2); }
 }
 
@@ -107,9 +109,13 @@ function literalToBytes(raw) {
   return bytes;
 }
 
+// per-build random key + reversed byte order (two layers). The decoder is emitted with the same KEY baked in.
+const crypto = require('crypto');
+const KEY = 1 + (crypto.randomBytes(2).readUInt16BE(0) % 255);
 function bytesToEncryptedHex(bytes) {
+  const rev = bytes.slice().reverse();
   let out = '';
-  for (const b of bytes) out += (((b + 137) % 256 + 256) % 256).toString(16).padStart(2, '0');
+  for (const b of rev) out += (((b + KEY) % 256 + 256) % 256).toString(16).padStart(2, '0');
   return out;
 }
 
@@ -305,7 +311,8 @@ const decName = gen();      // decoder local, e.g. qvN
 const hName = gen();        // decoder param
 const accName = gen();      // decoder accumulator
 const iName = gen();        // decoder loop var
-for (const g of [decName, hName, accName, iName]) {
+const revAcc = gen();       // decoder byte-reversal accumulator
+for (const g of [decName, hName, accName, iName, revAcc]) {
   if (allNames.has(g) || usedGen.includes(g)) { console.error('internal error: prelude name collision'); process.exit(2); }
 }
 
@@ -327,11 +334,13 @@ out = out.replace(/\s+/g, ' ').trim();
 // NOTE: the main chunk of HanamiMenu.lua is already at Lua 5.1's 200-local
 // limit. The decoder prelude must therefore add ZERO locals to the main
 // chunk -> it is assigned as a global (unique qvN name, no source collision).
+// decoder: bytes offset by KEY (floor-mod math) then reversed onto the stack — matches the encoder exactly
 const prelude =
   decName + '=function(' + hName + ')local ' + accName + '={}' +
   'for ' + iName + '=1,#' + hName + ',2 do ' + accName +
-  '[#' + accName + '+1]=string.char((tonumber(' + hName + ':sub(' + iName + ',' + iName + '+1),16)-137)%256)end ' +
-  'return table.concat(' + accName + ')end\n';
+  '[#' + accName + '+1]=string.char((tonumber(' + hName + ':sub(' + iName + ',' + iName + '+1),16)-' + KEY + ')%256)end ' +
+  'local ' + revAcc + '={}for ' + iName + '=#' + accName + ',1,-1 do ' + revAcc + '[#' + revAcc + '+1]=' + accName + '[' + iName + ']end ' +
+  'return table.concat(' + revAcc + ')end\n';
 out = prelude + out;
 
 // ---------- validate: output must parse ----------
